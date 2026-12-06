@@ -1,6 +1,6 @@
 # 📸 ScrollSnap — Full Page Screenshot Extension
 
-**ScrollSnap** (LongScreenshot) เป็นส่วนขยายเบราว์เซอร์ (Browser Extension) บนมาตรฐาน **Manifest V3** สำหรับแคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Scrolling Screenshot) โดยอัตโนมัติ พัฒนาด้วย Vanilla JavaScript ล้วน โหลดไว ไม่พึ่งพาไลบรารีภายนอก
+**ScrollSnap** (LongScreenshot) เป็นส่วนขยายเบราว์เซอร์ (Browser Extension) บนมาตรฐาน **Manifest V3** สำหรับแคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Scrolling Screenshot) โดยอัตโนมัติ พัฒนาด้วย Vanilla JavaScript ล้วน โหลดไว ไม่พึ่งพาไลบรารีภายนอก รองรับ Chrome และ Microsoft Edge เวอร์ชัน 116 ขึ้นไป
 
 ---
 
@@ -14,7 +14,7 @@
 * **Inner Scroll Container Detection**: รองรับทั้งหน้าเว็บปกติและ Web App สมัยใหม่ที่เลื่อนเนื้อหาภายใน `<div>` (`overflow-y: auto/scroll`)
 * **Infinite Scroll Protection & Early Stop**: ตั้งเพดานความสูงสูงสุดได้ (10,000 / 20,000 / 30,000 px) และกดปุ่ม `Esc` หรือคลิกไอคอนซ้ำเพื่อหยุดแคปและรวมภาพได้ทันที
 * **Interactive Image Cropper (8-Way Resize + Auto-Scroll + Undo)**: เครื่องมือตัดขอบภาพในหน้า Preview ลากปรับขนาดได้ 8 ทิศทาง หรือคลิก-ลากวาดกรอบใหม่ พร้อมเลื่อนหน้าจออัตโนมัติเวลาลากชิดขอบจอ และมีปุ่ม `↩️ คืนค่าต้นฉบับ` ย้อนกลับได้ตลอดเวลา
-* **Built-in Preview & Export**: หน้าแท็บแสดงตัวอย่างภาพขนาดใหญ่ สลับซูมดูขนาดจริง 100%, คัดลอกลง **Clipboard**, บันทึกเป็นไฟล์ **PNG**, **JPG** และส่งออกเป็นไฟล์ **PDF** (เลือกได้ทั้งแบบ **หน้าเดียวยาวต่อเนื่อง** และแบบ **แบ่งหน้าขนาด A4 อัตโนมัติ**)
+* **Built-in Preview & Export**: หน้าแท็บแสดงตัวอย่างภาพขนาดใหญ่ สลับซูมดูขนาดจริง 100%, คัดลอกลง **Clipboard**, บันทึกเป็นไฟล์ **PNG**, **JPG** และส่งออกเป็นไฟล์ **PDF** (เลือกได้ทั้งแบบ **หน้าเดียวยาว** ซึ่งอาจแบ่งอัตโนมัติเมื่อเกินข้อจำกัด 14,000 pt ต่อหน้า และแบบ **แบ่งหน้าขนาด A4 อัตโนมัติ**)
 
 ---
 
@@ -46,6 +46,9 @@ ScrollSnap/
 ├── manifest.json          # กำหนดค่า Manifest V3, สิทธิ์การใช้งาน และคีย์ลัด
 ├── background.js          # Service Worker ควบคุมลูปการแคปและอัปเดตสถานะ Badge
 ├── content.js             # สคริปต์จัดการการเลื่อนหน้าจอ, ซ่อน Sticky Header และชดเชย Layout Shift
+├── offscreen/             # รับสตรีมจากแท็บเป้าหมายและแปลงเฟรมเป็นภาพ
+│   ├── offscreen.html
+│   └── offscreen.js
 ├── popup/                 # หน้าต่างเมนูตั้งค่าและกดเริ่มแคป
 │   ├── popup.html
 │   ├── popup.css

@@ -7,12 +7,12 @@ let currentSession = {
   isCapturing: false,
   stopRequested: false,
   tabId: null,
-  windowId: null,
   progress: 0,
   frameCount: 0
 };
 
-const CAPTURE_INTERVAL_MS = 520; // ป้องกัน MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (จำกัด 2 ครั้ง/วินาที)
+const CAPTURE_INTERVAL_MS = 520;
+const OFFSCREEN_DOCUMENT_PATH = 'offscreen/offscreen.html';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -43,19 +43,68 @@ function sendToTab(tabId, payload) {
   });
 }
 
-/**
- * แคปหน้าจอส่วนที่มองเห็นอยู่ในปัจจุบัน (Visible Tab)
- */
-function captureTabImage(windowId) {
-  return new Promise((resolve, reject) => {
-    chrome.tabs.captureVisibleTab(windowId, { format: 'png' }, (dataUrl) => {
-      if (chrome.runtime.lastError || !dataUrl) {
-        reject(new Error(chrome.runtime.lastError?.message || 'ไม่สามารถแคปหน้าจอได้'));
-      } else {
-        resolve(dataUrl);
-      }
-    });
+async function ensureOffscreenDocument() {
+  const documentUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    documentUrls: [documentUrl]
   });
+
+  if (contexts.length === 0) {
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_DOCUMENT_PATH,
+      reasons: ['USER_MEDIA'],
+      justification: 'Capture frames from the selected tab for a full-page screenshot.'
+    });
+  }
+}
+
+async function startTabCapture(tabId) {
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  await ensureOffscreenDocument();
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'TAB_CAPTURE_START',
+      streamId
+    });
+    if (!response?.ok) {
+      throw new Error(response?.error || 'ไม่สามารถเริ่มจับภาพแท็บเป้าหมายได้');
+    }
+  } catch (error) {
+    try {
+      await stopTabCapture();
+    } catch (cleanupError) {
+      console.error('ไม่สามารถปิดการจับภาพแท็บหลังเริ่มไม่สำเร็จได้', cleanupError);
+    }
+    throw error;
+  }
+}
+
+async function captureTabImage() {
+  const response = await chrome.runtime.sendMessage({ type: 'TAB_CAPTURE_FRAME' });
+  if (!response?.ok || !response.dataUrl) {
+    throw new Error(response?.error || 'ไม่สามารถอ่านเฟรมจากแท็บเป้าหมายได้');
+  }
+  return response.dataUrl;
+}
+
+async function stopTabCapture() {
+  const documentUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    documentUrls: [documentUrl]
+  });
+  if (contexts.length === 0) return;
+
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'TAB_CAPTURE_STOP' });
+    if (!response?.ok) {
+      throw new Error(response?.error || 'ไม่สามารถหยุดการจับภาพแท็บได้');
+    }
+  } finally {
+    await chrome.offscreen.closeDocument();
+  }
 }
 
 /**
@@ -76,16 +125,20 @@ function isRestrictedUrl(url = '') {
 /**
  * กระบวนการหลักในการแคปหน้าจอยาวทีละเฟรม
  */
-async function startFullPageCapture(tab, options = {}) {
+async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
   if (currentSession.isCapturing) {
-    return { ok: false, error: 'กำลังแคปหน้าจออยู่แล้ว' };
+    const response = { ok: false, error: 'กำลังแคปหน้าจออยู่แล้ว' };
+    onStarted(response);
+    return response;
   }
 
   if (isRestrictedUrl(tab.url)) {
-    return {
+    const response = {
       ok: false,
       error: 'ไม่สามารถแคปหน้าระบบของเบราว์เซอร์หรือ Chrome Web Store ได้ กรุณาลองบนหน้าเว็บทั่วไป'
     };
+    onStarted(response);
+    return response;
   }
 
   const hideSticky = options.hideSticky !== false;
@@ -95,14 +148,20 @@ async function startFullPageCapture(tab, options = {}) {
     isCapturing: true,
     stopRequested: false,
     tabId: tab.id,
-    windowId: tab.windowId,
     progress: 0,
     frameCount: 0
   };
 
-  await updateBadge('0%', '#4F46E5');
-
+  let startupResponseSent = false;
+  let tabCaptureStarted = false;
+  let pagePrepared = false;
   try {
+    await updateBadge('0%', '#4F46E5');
+
+    // จับสตรีมของแท็บเป้าหมายก่อนเริ่มเลื่อนหน้า
+    await startTabCapture(tab.id);
+    tabCaptureStarted = true;
+
     // 1. Inject content.js ลงในแท็บ
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -110,10 +169,14 @@ async function startFullPageCapture(tab, options = {}) {
     });
 
     // 2. สั่งเตรียมหน้าเว็บและเลื่อนไปบนสุด
+    pagePrepared = true;
     const prepRes = await sendToTab(tab.id, { type: 'PREPARE_PAGE', hideFixed: hideSticky });
     if (!prepRes || !prepRes.ok) {
-      throw new Error('ไม่สามารถเตรียมหน้าเว็บสำหรับการแคปได้');
+      throw new Error(prepRes?.error || 'ไม่สามารถเตรียมหน้าเว็บสำหรับการแคปได้');
     }
+
+    onStarted({ ok: true, started: true });
+    startupResponseSent = true;
 
     let metrics = prepRes.info;
     const pageTitle = metrics.pageTitle;
@@ -130,7 +193,7 @@ async function startFullPageCapture(tab, options = {}) {
       const frameStartTime = Date.now();
 
       // แคปภาพหน้าจอปัจจุบัน
-      const dataUrl = await captureTabImage(tab.windowId);
+      const dataUrl = await captureTabImage();
 
       // คำนวณว่าเฟรมนี้เป็นเฟรมแรก หรือเลื่อนต่อมาเท่าไหร่
       const isFirstFrame = frames.length === 0;
@@ -183,6 +246,9 @@ async function startFullPageCapture(tab, options = {}) {
       });
 
       if (!scrollRes || !scrollRes.ok) {
+        if (scrollRes?.error) {
+          throw new Error(scrollRes.error);
+        }
         break;
       }
 
@@ -196,14 +262,15 @@ async function startFullPageCapture(tab, options = {}) {
 
       currentScrollTop = actualNewScrollTop;
 
-      // หน่วงเวลาให้ครบ CAPTURE_INTERVAL_MS เพื่อไม่ให้ติด Rate Limit ของ Chrome และรอ Lazy-load
+      // หน่วงระหว่างเฟรมเพื่อให้หน้าเว็บแสดงผลและ Lazy-load เสร็จ
       const elapsed = Date.now() - frameStartTime;
       const waitTime = Math.max(250, CAPTURE_INTERVAL_MS - elapsed);
       await sleep(waitTime);
     }
 
     // 3. คืนค่าหน้าเว็บกลับสู่สภาพปกติทันที
-    await sendToTab(tab.id, { type: 'RESTORE_PAGE' }).catch(() => {});
+    await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
+    pagePrepared = false;
 
     if (frames.length === 0) {
       throw new Error('ไม่มีเฟรมภาพที่ถูกแคปได้');
@@ -230,17 +297,36 @@ async function startFullPageCapture(tab, options = {}) {
     });
 
     setTimeout(() => updateBadge(''), 1500);
-    currentSession.isCapturing = false;
     return { ok: true };
   } catch (err) {
-    try {
-      await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
-    } catch (_) {}
+    if (!startupResponseSent) {
+      onStarted({
+        ok: false,
+        error: err.message || 'เกิดข้อผิดพลาดระหว่างเริ่มแคปหน้าจอ'
+      });
+      startupResponseSent = true;
+    }
 
     await updateBadge('ERR', '#EF4444');
     setTimeout(() => updateBadge(''), 3000);
-    currentSession.isCapturing = false;
     return { ok: false, error: err.message || 'เกิดข้อผิดพลาดระหว่างแคปหน้าจอ' };
+  } finally {
+    if (pagePrepared) {
+      try {
+        await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
+      } catch (restoreError) {
+        console.error('ไม่สามารถคืนค่าสภาพหน้าเว็บหลังแคปได้', restoreError);
+      }
+    }
+    if (tabCaptureStarted) {
+      try {
+        await stopTabCapture();
+      } catch (cleanupError) {
+        console.error('ไม่สามารถปิดการจับภาพแท็บได้', cleanupError);
+        await updateBadge('ERR', '#EF4444');
+      }
+    }
+    currentSession.isCapturing = false;
   }
 }
 
@@ -262,9 +348,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: 'ไม่พบแท็บที่กำลังเปิดอยู่' });
         return;
       }
-      // เริ่มกระบวนการแคปแบบ Asynchronous แล้วตอบกลับทันทีเพื่อให้ Popup ทราบว่าเริ่มแล้ว
-      startFullPageCapture(activeTab, message.options);
-      sendResponse({ ok: true, started: true });
+      // รอให้ stream และหน้าเว็บพร้อมก่อนปิด Popup เพื่อให้แสดงข้อผิดพลาดตอนเริ่มได้
+      startFullPageCapture(activeTab, message.options, sendResponse);
     });
     return true;
   }

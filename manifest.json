@@ -3,11 +3,14 @@
   "name": "LongScreenshot - Full Page Capture",
   "version": "1.0.0",
   "description": "แคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Screenshot) อัตโนมัติ พร้อมจัดการ Sticky Header และรองรับ Inner Scroll",
+  "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
     "scripting",
     "storage",
-    "unlimitedStorage"
+    "unlimitedStorage",
+    "tabCapture",
+    "offscreen"
   ],
   "action": {
     "default_popup": "popup/popup.html",

@@ -211,8 +211,11 @@
       const visibleBottom = Math.min(viewportHeight, rect.bottom);
       const visibleRight = Math.min(viewportWidth, rect.right);
 
-      const visibleHeight = Math.max(100, visibleBottom - visibleTop);
-      const visibleWidth = Math.max(100, visibleRight - visibleLeft);
+      const visibleHeight = visibleBottom - visibleTop;
+      const visibleWidth = visibleRight - visibleLeft;
+      if (visibleWidth <= 0 || visibleHeight <= 0) {
+        throw new Error('พื้นที่ของ scroll container ไม่อยู่ใน viewport');
+      }
 
       return {
         targetType: 'element',
@@ -514,41 +517,69 @@
   // รับคำสั่งจาก Background Service Worker
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'PREPARE_PAGE') {
-      const info = preparePage(message.hideFixed !== false);
-      sendResponse({ ok: true, info });
+      try {
+        const info = preparePage(message.hideFixed !== false);
+        sendResponse({ ok: true, info });
+      } catch (error) {
+        sendResponse({
+          ok: false,
+          error: error.message || 'ไม่สามารถหาพื้นที่ scroll container ใน viewport ได้'
+        });
+      }
       return true;
     }
 
     if (message.type === 'SCROLL_TO') {
-      // 1. คำนวณพิกัด raw scroll เป้าหมาย (หักลบระยะ collapseOffset ที่ตรวจพบก่อนหน้า)
-      const currentCollapse = getLayoutCollapseOffset();
-      const initialRawTarget = Math.max(1, message.targetY - currentCollapse);
-      scrollToY(initialRawTarget);
+      try {
+        // 1. คำนวณพิกัด raw scroll เป้าหมาย (หักลบระยะ collapseOffset ที่ตรวจพบก่อนหน้า)
+        const currentCollapse = getLayoutCollapseOffset();
+        const initialRawTarget = Math.max(1, message.targetY - currentCollapse);
+        scrollToY(initialRawTarget);
 
-      // 2. รอให้ Scroll Event ของเว็บไซต์ทำงานเสร็จ (เช่น สลับคลาส Navbar เป็น fixed)
-      requestAnimationFrame(() => {
-        setTimeout(() => {
-          if (message.hideFixed) {
-            hideFixedAndStickyElements();
-          }
+        // 2. รอให้ Scroll Event ของเว็บไซต์ทำงานเสร็จ (เช่น สลับคลาส Navbar เป็น fixed)
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            try {
+              if (message.hideFixed) {
+                hideFixedAndStickyElements();
+              }
 
-          // 3. ตรวจวัดว่าหลังเลื่อนแล้ว เนื้อหากระโดดขึ้นเพราะ Navbar ยุบตัวออกจาก Flow หรือไม่
-          // ถ้าเพิ่งเกิดการยุบตัวในจังหวะนี้ ให้ถอย scroll ลงมาชดเชยทันที ताकिรอยต่อเฟรม 1 กับ 2 ไม่แหว่ง!
-          const newCollapse = getLayoutCollapseOffset();
-          if (newCollapse > 0 && newCollapse !== currentCollapse) {
-            const compensatedRawY = Math.max(1, message.targetY - newCollapse);
-            scrollToY(compensatedRawY);
-            if (message.hideFixed) {
-              hideFixedAndStickyElements();
+              // 3. ตรวจวัดว่าหลังเลื่อนแล้ว เนื้อหากระโดดขึ้นเพราะ Navbar ยุบตัวออกจาก Flow หรือไม่
+              // ถ้าเพิ่งเกิดการยุบตัวในจังหวะนี้ ให้ถอย scroll ลงมาชดเชยทันที ताकिรอยต่อเฟรม 1 กับ 2 ไม่แหว่ง!
+              const newCollapse = getLayoutCollapseOffset();
+              if (newCollapse > 0 && newCollapse !== currentCollapse) {
+                const compensatedRawY = Math.max(1, message.targetY - newCollapse);
+                scrollToY(compensatedRawY);
+                if (message.hideFixed) {
+                  hideFixedAndStickyElements();
+                }
+              }
+
+              requestAnimationFrame(() => {
+                try {
+                  const metrics = getMetrics();
+                  sendResponse({ ok: true, metrics });
+                } catch (error) {
+                  sendResponse({
+                    ok: false,
+                    error: error.message || 'ไม่สามารถหาพื้นที่ scroll container ใน viewport ได้'
+                  });
+                }
+              });
+            } catch (error) {
+              sendResponse({
+                ok: false,
+                error: error.message || 'ไม่สามารถเลื่อน scroll container ได้'
+              });
             }
-          }
-
-          requestAnimationFrame(() => {
-            const metrics = getMetrics();
-            sendResponse({ ok: true, metrics });
-          });
-        }, 90);
-      });
+          }, 90);
+        });
+      } catch (error) {
+        sendResponse({
+          ok: false,
+          error: error.message || 'ไม่สามารถเลื่อน scroll container ได้'
+        });
+      }
       return true;
     }
 

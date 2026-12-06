@@ -29,6 +29,7 @@ let captureMeta = null;
 let isActualSize = false;
 let originalFullCanvas = null; // สำรองภาพเต็มก่อน Crop เพื่อให้กด Undo/Reset ได้ตลอดเวลา
 let totalFrameCount = 0;
+let resolutionReducedFrom = null;
 
 // สถานะของเครื่องมือ Crop (เก็บค่าในหน่วยพิกเซลจริงของ Canvas เพื่อให้แม่นยำแม้สลับซูมหรือย่อหน้าต่าง)
 let cropState = {
@@ -64,7 +65,12 @@ function showToast(text, duration = 2600) {
 }
 
 function updateImageMetaText(suffix = '') {
-  const extra = suffix ? ` • ${suffix}` : '';
+  const details = [];
+  if (resolutionReducedFrom) {
+    details.push(`ลดความละเอียดจาก ${resolutionReducedFrom} px`);
+  }
+  if (suffix) details.push(suffix);
+  const extra = details.length ? ` • ${details.join(' • ')}` : '';
   imageMetaEl.textContent = `ขนาดภาพ: ${canvas.width.toLocaleString()} × ${canvas.height.toLocaleString()} px (${totalFrameCount} เฟรม${extra})`;
 }
 
@@ -169,30 +175,43 @@ async function stitchFrames(data) {
   }
 
   const MAX_CANVAS_DIMENSION = 32700;
-  const finalHeight = Math.min(totalOutputHeight, MAX_CANVAS_DIMENSION);
+  const outputScale = Math.min(
+    1,
+    MAX_CANVAS_DIMENSION / outputWidth,
+    MAX_CANVAS_DIMENSION / totalOutputHeight
+  );
+  const outputWidthPx = Math.max(1, Math.floor(outputWidth * outputScale));
+  const outputHeightPx = Math.max(1, Math.floor(totalOutputHeight * outputScale));
 
-  canvas.width = outputWidth;
-  canvas.height = finalHeight;
+  canvas.width = outputWidthPx;
+  canvas.height = outputHeightPx;
 
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   for (const seg of segments) {
-    if (seg.dy >= finalHeight) break;
+    if (seg.dy >= totalOutputHeight) break;
     const img = seg.frameIndex === 0 ? firstImg : await loadImage(frames[seg.frameIndex].dataUrl);
-    const drawHeight = Math.min(seg.sh, finalHeight - seg.dy);
+    const sourceHeight = Math.min(seg.sh, totalOutputHeight - seg.dy);
+    const destY = Math.min(canvas.height, Math.round(seg.dy * outputScale));
+    const destBottom = Math.min(
+      canvas.height,
+      Math.round((seg.dy + sourceHeight) * outputScale)
+    );
+    const destHeight = destBottom - destY;
+    if (destHeight <= 0) continue;
 
     ctx.drawImage(
       img,
       seg.sx,
       seg.sy,
       seg.sw,
-      drawHeight,
+      sourceHeight,
       0,
-      seg.dy,
-      outputWidth,
-      drawHeight
+      destY,
+      canvas.width,
+      destHeight
     );
   }
 
@@ -202,7 +221,16 @@ async function stitchFrames(data) {
   originalFullCanvas.height = canvas.height;
   originalFullCanvas.getContext('2d').drawImage(canvas, 0, 0);
 
+  resolutionReducedFrom = outputScale < 1
+    ? `${outputWidth.toLocaleString()} × ${totalOutputHeight.toLocaleString()}`
+    : null;
   updateImageMetaText();
+
+  if (resolutionReducedFrom) {
+    const originalDimensions = resolutionReducedFrom;
+    const actualDimensions = `${canvas.width.toLocaleString()} × ${canvas.height.toLocaleString()}`;
+    showToast(`⚠️ ย่อภาพจาก ${originalDimensions} px เป็น ${actualDimensions} px เพื่อเก็บภาพครบทั้งหน้า`);
+  }
   chrome.storage.local.remove(['latestCaptureData']);
 }
 
@@ -683,7 +711,11 @@ async function exportToPdf(mode = 'single') {
     const pdfBlob = buildPdfBlobFromSlices(pageSlices);
     triggerBlobDownload(pdfBlob, buildFileName('pdf'));
 
-    const modeLabel = mode === 'a4' ? `แบ่งหน้า A4 (${pageSlices.length} หน้า)` : 'หน้าเดียวยาว';
+    const modeLabel = mode === 'a4'
+      ? `แบ่งหน้า A4 (${pageSlices.length} หน้า)`
+      : pageSlices.length > 1
+        ? `หน้าเดียวยาวเกินข้อจำกัด 14,000 pt จึงแบ่งอัตโนมัติเป็น ${pageSlices.length} หน้า`
+        : 'หน้าเดียวยาว (1 หน้า)';
     showToast(`✅ บันทึกไฟล์ PDF (${modeLabel}) เรียบร้อยแล้ว`);
   } catch (err) {
     showToast('❌ เกิดข้อผิดพลาดในการสร้าง PDF: ' + err.message);
