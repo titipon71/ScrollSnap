@@ -309,8 +309,14 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     }
 
     // 3. คืนค่าหน้าเว็บกลับสู่สภาพปกติทันที
-    await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
-    pagePrepared = false;
+    // ถ้าแท็บถูกปิด/เปลี่ยนหน้าหลังแคปครบแล้ว ห้ามทิ้งเฟรมที่ได้มา (finally จะลองคืนค่าอีกครั้งอยู่แล้ว)
+    try {
+      await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
+    } catch (restoreError) {
+      console.warn('ไม่สามารถคืนค่าสภาพหน้าเว็บหลังแคปครบ แต่จะบันทึกภาพต่อ', restoreError);
+    } finally {
+      pagePrepared = false;
+    }
 
     if (frames.length === 0) {
       throw new Error('ไม่มีเฟรมภาพที่ถูกแคปได้');
