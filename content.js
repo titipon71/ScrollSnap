@@ -544,6 +544,8 @@
         const info = preparePage(message.hideFixed !== false);
         sendResponse({ ok: true, info });
       } catch (error) {
+        // คืนสภาพหน้าเว็บทันที (style ซ่อน scrollbar, Esc listener, element ที่ถูกซ่อน)
+        cleanupPage();
         sendResponse({
           ok: false,
           error: error.message || 'ไม่สามารถหาพื้นที่ scroll container ใน viewport ได้'
