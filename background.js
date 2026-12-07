@@ -90,6 +90,105 @@ async function captureWithRetry(windowId) {
   }
 }
 
+const TAB_WAIT_TIMEOUT_MS = 60000;
+const TAB_POLL_MS = 500;
+const TAB_RESUME_SETTLE_MS = 300;
+
+/**
+ * ตัด hash ออกก่อนเทียบ URL (การเปลี่ยน #anchor ไม่ถือว่าเป็นการเปลี่ยนหน้า)
+ */
+function urlWithoutHash(url) {
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    return u.href;
+  } catch (_) {
+    return url || '';
+  }
+}
+
+/**
+ * อ่านสถานะแท็บเป้าหมาย: คืน { tab, visible }
+ * visible = แท็บ active ในหน้าต่างของมัน และหน้าต่างไม่ถูก minimize
+ * ถ้าแท็บถูกปิด chrome.tabs.get จะ throw ("No tab with id") ซึ่ง friendlyError แปลให้
+ */
+async function getTargetTabState(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const win = await chrome.windows.get(tab.windowId);
+  return { tab, visible: Boolean(tab.active) && win.state !== 'minimized' };
+}
+
+/**
+ * captureVisibleTab จับ "แท็บที่ active" ของหน้าต่าง ไม่ใช่ tab.id ที่เราคุมอยู่
+ * จึงต้องแน่ใจก่อนแคปทุกเฟรมว่าแท็บเป้าหมายกำลังแสดงอยู่ มิฉะนั้นภาพจะปนจากแท็บอื่น
+ *
+ * - แท็บไม่ active/หน้าต่างถูก minimize: หยุดรอ (badge ⏸ + tooltip) สูงสุด TAB_WAIT_TIMEOUT_MS
+ * - URL เปลี่ยน (ไม่นับ hash): throw เพราะเฟรมที่เหลือจะเป็นคนละหน้า
+ * - ผู้ใช้สั่งหยุด: คืน null
+ * คืน tab object ล่าสุดเมื่อพร้อมแคป
+ */
+async function ensureTargetTabActive(tabId, startUrl) {
+  let waited = 0;
+  let paused = false;
+
+  while (!currentSession.stopRequested) {
+    const { tab, visible } = await getTargetTabState(tabId);
+
+    if (urlWithoutHash(tab.url) !== urlWithoutHash(startUrl)) {
+      throw new Error('หน้าเว็บเปลี่ยนไประหว่างแคป จึงหยุดแคป');
+    }
+
+    if (visible) {
+      if (paused) {
+        // รอให้แท็บวาดภาพใหม่หลังสลับกลับมาก่อนแคป
+        await sleep(TAB_RESUME_SETTLE_MS);
+        await updateBadge(`${currentSession.progress}%`, '#4F46E5');
+        try {
+          await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+        } catch (_) {}
+      }
+      return tab;
+    }
+
+    if (!paused) {
+      paused = true;
+      await updateBadge('⏸', '#F59E0B');
+      try {
+        await chrome.action.setTitle({
+          title: `${DEFAULT_ACTION_TITLE}\n⏸ หยุดชั่วคราว: กลับมาที่แท็บนี้เพื่อแคปต่อ`
+        });
+      } catch (_) {}
+    }
+
+    if (waited >= TAB_WAIT_TIMEOUT_MS) {
+      throw new Error('แท็บที่กำลังแคปไม่ได้แสดงอยู่เกิน 60 วินาที จึงหยุดแคป');
+    }
+    await sleep(TAB_POLL_MS);
+    waited += TAB_POLL_MS;
+  }
+  return null;
+}
+
+/**
+ * แคป 1 เฟรมโดยรับประกันว่ามาจากแท็บเป้าหมาย: ตรวจก่อนแคป และตรวจซ้ำหลังแคป
+ * ถ้าระหว่างแคปผู้ใช้สลับแท็บ จะทิ้งภาพนั้นแล้ววนใหม่ คืน null เมื่อผู้ใช้สั่งหยุด
+ */
+async function captureFrameFromTargetTab(tabId, startUrl) {
+  while (!currentSession.stopRequested) {
+    const tab = await ensureTargetTabActive(tabId, startUrl);
+    if (!tab) return null;
+
+    const dataUrl = await captureWithRetry(tab.windowId);
+
+    const after = await getTargetTabState(tabId);
+    if (after.visible && after.tab.windowId === tab.windowId) {
+      return dataUrl;
+    }
+    // สลับแท็บ/ย้ายหน้าต่างระหว่างแคป → ทิ้งเฟรมนี้
+  }
+  return null;
+}
+
 /**
  * ตรวจสอบว่า URL ของแท็บสามารถรัน Content Script ได้หรือไม่
  * ใช้ allowlist ของ protocol (http/https/file) จึงครอบคลุม chrome://, edge://, brave://,
@@ -232,8 +331,9 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     while (!currentSession.stopRequested) {
       const frameStartTime = Date.now();
 
-      // แคปภาพหน้าจอปัจจุบัน
-      const dataUrl = await captureWithRetry(tab.windowId);
+      // แคปภาพหน้าจอปัจจุบัน (รอ/ตรวจว่าแท็บเป้าหมายยังแสดงอยู่ก่อนทุกเฟรม)
+      const dataUrl = await captureFrameFromTargetTab(tab.id, tab.url);
+      if (dataUrl === null) break; // ผู้ใช้สั่งหยุดระหว่างรอ
 
       // คำนวณว่าเฟรมนี้เป็นเฟรมแรก หรือเลื่อนต่อมาเท่าไหร่
       const isFirstFrame = frames.length === 0;
