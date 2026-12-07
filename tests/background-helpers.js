@@ -31,9 +31,21 @@ function loadBackground(overrides = {}) {
       captureVisibleTab(_w, _o, cb) { log.captures += 1; cb('data:image/png;base64,AAAA'); },
       get: async () => ({ id: 1, active: true, url: 'https://example.com/' })
     },
-    windows: { get: async () => ({ id: 1, state: 'normal' }) },
+    windows: { get: async () => ({ id: 1, state: 'normal', focused: true }) },
+    extension: { isAllowedFileSchemeAccess: (cb) => cb(true) },
     ...overrides
   };
+  // event ของ tabs/windows ที่ background ใช้ ต้องมีเสมอแม้ test จะแทนที่ tabs/windows ทั้งก้อน
+  const events = (listeners.events = {});
+  const ensureEvent = (ns, name) => {
+    if (!chrome[ns]) chrome[ns] = {};
+    if (!chrome[ns][name]) {
+      chrome[ns][name] = { addListener(l) { events[`${ns}.${name}`] = l; } };
+    }
+  };
+  ensureEvent('tabs', 'onActivated');
+  ensureEvent('tabs', 'onRemoved');
+  ensureEvent('windows', 'onFocusChanged');
 
   // setTimeout แบบไม่รอจริง เพื่อให้ test เร็วและไม่ค้าง timer
   const timers = [];
@@ -54,6 +66,8 @@ function loadBackground(overrides = {}) {
  * Harness สำหรับทดสอบ startFullPageCapture ทั้ง flow โดยจำลอง content script
  * script: { prepare, scrollTo(msg, state), restore } ปรับพฤติกรรมได้
  */
+const NO_RESPONSE = Symbol('no-response');
+
 function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {} } = {}) {
   const calls = { messages: [], stored: [], created: [], captures: 0 };
   const state = { scrollTop: 0 };
@@ -77,6 +91,7 @@ function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {
         if (fn) {
           try { res = fn(payload, state, baseInfo); } catch (e) { err = e; }
         }
+        if (res === NO_RESPONSE) return; // จำลองหน้าเว็บไม่ตอบ (เช่น แท็บถูกซ่อนจน rAF ไม่ทำงาน)
         harness.chrome.runtime.lastError = err ? { message: err.message } : undefined;
         cb(err ? undefined : res);
         harness.chrome.runtime.lastError = undefined;
@@ -89,8 +104,15 @@ function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {
   };
   harness = loadBackground(chrome);
   const vm = require('node:vm');
+  // นาฬิกาจำลอง: sleep ไม่รอจริงแต่เดินเวลาไปตาม ms เพื่อทดสอบ timeout 60 วินาทีได้แม่นยำ
   harness.context.__sleeps = calls.sleeps = [];
-  vm.runInContext('sleep = (ms) => { __sleeps.push(ms); return Promise.resolve(); }', harness.context);
+  harness.context.__clock = { t: 1_000_000 };
+  vm.runInContext(
+    'sleep = (ms) => { __sleeps.push(ms); __clock.t += ms; return Promise.resolve(); };' +
+      'now = () => __clock.t;',
+    harness.context
+  );
+  harness.clock = harness.context.__clock;
   harness.calls = calls;
   harness.state = state;
   harness.tab = { id: 1, windowId: 1, url: 'https://example.com/', ...tab };
@@ -102,4 +124,4 @@ function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {
   return harness;
 }
 
-module.exports = { loadBackground, loadCaptureFlow };
+module.exports = { loadBackground, loadCaptureFlow, NO_RESPONSE };

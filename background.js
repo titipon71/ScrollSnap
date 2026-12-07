@@ -9,7 +9,9 @@ let currentSession = {
   tabId: null,
   windowId: null,
   progress: 0,
-  frameCount: 0
+  frameCount: 0,
+  inactiveSince: null,
+  tabRemoved: false
 };
 
 const CAPTURE_INTERVAL_MS = 520;
@@ -33,11 +35,24 @@ async function updateBadge(text, color = '#4F46E5') {
 /**
  * ส่งข้อความหา Content Script ในแท็บเป้าหมาย
  */
-function sendToTab(tabId, payload) {
+function sendToTab(tabId, payload, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(`CONTENT_TIMEOUT: ${payload.type}`));
+      }, timeoutMs);
+    }
     chrome.tabs.sendMessage(tabId, payload, (response) => {
-      if (chrome.runtime.lastError) {
-        reject(new Error(chrome.runtime.lastError.message));
+      const err = chrome.runtime.lastError;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        reject(new Error(err.message));
       } else {
         resolve(response);
       }
@@ -95,6 +110,14 @@ async function captureWithRetry(windowId) {
 const TAB_WAIT_TIMEOUT_MS = 60000;
 const TAB_POLL_MS = 500;
 const TAB_RESUME_SETTLE_MS = 300;
+const CONTENT_TIMEOUT_MS = 10000;
+const TAB_CLOSED_MESSAGE = 'แท็บที่กำลังแคปถูกปิด';
+const TAB_TIMEOUT_MESSAGE = 'แท็บที่กำลังแคปไม่ได้แสดงอยู่เกิน 60 วินาที จึงหยุดแคป';
+
+/** นาฬิกาที่ใช้จับเวลาหยุดรอ (แยกเป็นฟังก์ชันเพื่อให้ test แทนที่ได้) */
+function now() {
+  return Date.now();
+}
 
 /**
  * ตัด hash ออกก่อนเทียบ URL (การเปลี่ยน #anchor ไม่ถือว่าเป็นการเปลี่ยนหน้า)
@@ -109,87 +132,187 @@ function urlWithoutHash(url) {
   }
 }
 
+/** error ชั่วคราวระหว่างผู้ใช้ลากแท็บ/สร้างหน้าต่างใหม่ — ถือว่า "ยังไม่พร้อม" ไม่ใช่ error ร้ายแรง */
+function isTransientTabError(err) {
+  return /Tabs cannot be edited right now|user may be dragging|No window with id/i.test((err && err.message) || '');
+}
+
 /**
  * อ่านสถานะแท็บเป้าหมาย: คืน { tab, visible }
- * visible = แท็บ active ในหน้าต่างของมัน และหน้าต่างไม่ถูก minimize
- * ถ้าแท็บถูกปิด chrome.tabs.get จะ throw ("No tab with id") ซึ่ง friendlyError แปลให้
+ * visible = แท็บ active ในหน้าต่างของมัน และหน้าต่างนั้น focus อยู่และไม่ถูก minimize
+ * ถ้าแท็บถูกปิดจะ throw ด้วยข้อความภาษาไทย TAB_CLOSED_MESSAGE
  */
 async function getTargetTabState(tabId) {
-  const tab = await chrome.tabs.get(tabId);
-  const win = await chrome.windows.get(tab.windowId);
-  return { tab, visible: Boolean(tab.active) && win.state !== 'minimized' };
+  if (currentSession.tabRemoved) throw new Error(TAB_CLOSED_MESSAGE);
+
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch (err) {
+    if (isTransientTabError(err)) return { tab: null, visible: false };
+    throw new Error(TAB_CLOSED_MESSAGE);
+  }
+
+  let win;
+  try {
+    win = await chrome.windows.get(tab.windowId);
+  } catch (err) {
+    return { tab, visible: false };
+  }
+
+  currentSession.windowId = tab.windowId; // ติดตามกรณีลากแท็บไปหน้าต่างใหม่
+  const visible = Boolean(tab.active) && win.state !== 'minimized' && win.focused !== false;
+  return { tab, visible };
+}
+
+/**
+ * เริ่มนับเวลาหยุดรอ (ครั้งแรกที่ตรวจพบว่าแท็บไม่แสดง) และแสดง ⏸
+ * เรียกได้จากหลายที่ (guard, capture ล้มเหลว, event onActivated/onFocusChanged) — นับจากครั้งแรกเท่านั้น
+ */
+async function markPaused() {
+  if (!currentSession.isCapturing) return;
+  if (currentSession.inactiveSince == null) {
+    currentSession.inactiveSince = now();
+  }
+  await updateBadge('⏸', '#F59E0B');
+  try {
+    await chrome.action.setTitle({
+      title: `${DEFAULT_ACTION_TITLE}\n⏸ หยุดชั่วคราว: กลับมาที่แท็บนี้เพื่อแคปต่อ (หยุดอัตโนมัติหลัง 60 วินาที)`
+    });
+  } catch (_) {}
+}
+
+async function markResumed() {
+  if (currentSession.inactiveSince == null) return false;
+  currentSession.inactiveSince = null;
+  await updateBadge(`${currentSession.progress}%`, '#4F46E5');
+  try {
+    await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+  } catch (_) {}
+  return true;
 }
 
 /**
  * captureVisibleTab จับ "แท็บที่ active" ของหน้าต่าง ไม่ใช่ tab.id ที่เราคุมอยู่
  * จึงต้องแน่ใจก่อนแคปทุกเฟรมว่าแท็บเป้าหมายกำลังแสดงอยู่ มิฉะนั้นภาพจะปนจากแท็บอื่น
  *
- * - แท็บไม่ active/หน้าต่างถูก minimize: หยุดรอ (badge ⏸ + tooltip) สูงสุด TAB_WAIT_TIMEOUT_MS
+ * - แท็บไม่ active / หน้าต่างไม่ focus / ถูก minimize: หยุดรอ (badge ⏸ + tooltip)
+ *   นับเวลาจาก currentSession.inactiveSince (ครั้งแรกที่ตรวจพบ) และหยุดแคปเมื่อครบ 60 วินาทีพอดี
  * - URL เปลี่ยน (ไม่นับ hash): throw เพราะเฟรมที่เหลือจะเป็นคนละหน้า
+ * - แท็บถูกปิด: throw TAB_CLOSED_MESSAGE
  * - ผู้ใช้สั่งหยุด: คืน null
  * คืน tab object ล่าสุดเมื่อพร้อมแคป
  */
 async function ensureTargetTabActive(tabId, startUrl) {
-  let waited = 0;
-  let paused = false;
-
   while (!currentSession.stopRequested) {
     const { tab, visible } = await getTargetTabState(tabId);
 
-    if (urlWithoutHash(tab.url) !== urlWithoutHash(startUrl)) {
+    if (tab && urlWithoutHash(tab.url) !== urlWithoutHash(startUrl)) {
       throw new Error('หน้าเว็บเปลี่ยนไประหว่างแคป จึงหยุดแคป');
     }
 
     if (visible) {
-      if (paused) {
+      if (await markResumed()) {
         // รอให้แท็บวาดภาพใหม่หลังสลับกลับมาก่อนแคป
         await sleep(TAB_RESUME_SETTLE_MS);
-        await updateBadge(`${currentSession.progress}%`, '#4F46E5');
-        try {
-          await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
-        } catch (_) {}
+        continue; // ตรวจซ้ำหลังรอ เผื่อผู้ใช้สลับออกไปอีก
       }
       return tab;
     }
 
-    if (!paused) {
-      paused = true;
-      await updateBadge('⏸', '#F59E0B');
-      try {
-        await chrome.action.setTitle({
-          title: `${DEFAULT_ACTION_TITLE}\n⏸ หยุดชั่วคราว: กลับมาที่แท็บนี้เพื่อแคปต่อ`
-        });
-      } catch (_) {}
+    await markPaused();
+    const remaining = TAB_WAIT_TIMEOUT_MS - (now() - currentSession.inactiveSince);
+    if (remaining <= 0) {
+      throw new Error(TAB_TIMEOUT_MESSAGE);
     }
-
-    if (waited >= TAB_WAIT_TIMEOUT_MS) {
-      throw new Error('แท็บที่กำลังแคปไม่ได้แสดงอยู่เกิน 60 วินาที จึงหยุดแคป');
-    }
-    await sleep(TAB_POLL_MS);
-    waited += TAB_POLL_MS;
+    await sleep(Math.min(TAB_POLL_MS, remaining));
   }
   return null;
 }
 
 /**
  * แคป 1 เฟรมโดยรับประกันว่ามาจากแท็บเป้าหมาย: ตรวจก่อนแคป และตรวจซ้ำหลังแคป
- * ถ้าระหว่างแคปผู้ใช้สลับแท็บ จะทิ้งภาพนั้นแล้ววนใหม่ คืน null เมื่อผู้ใช้สั่งหยุด
+ * - ถ้าระหว่างแคปผู้ใช้สลับแท็บ จะทิ้งภาพนั้นแล้วเข้าสู่โหมดหยุดรอ
+ * - ถ้า captureVisibleTab ล้มเหลวเพราะแท็บเพิ่งถูกสลับ (เช่น แท็บใหม่เป็นหน้า chrome://newtab
+ *   ที่แคปไม่ได้) ให้ถือเป็นการหยุดรอ ไม่ใช่ error ร้ายแรง
+ * คืน null เมื่อผู้ใช้สั่งหยุด
  */
 async function captureFrameFromTargetTab(tabId, startUrl) {
   while (!currentSession.stopRequested) {
     const tab = await ensureTargetTabActive(tabId, startUrl);
     if (!tab) return null;
 
-    const dataUrl = await captureWithRetry(tab.windowId);
+    let dataUrl;
+    try {
+      dataUrl = await captureWithRetry(tab.windowId);
+    } catch (err) {
+      const state = await getTargetTabState(tabId);
+      if (!state.visible) {
+        await markPaused();
+        continue;
+      }
+      throw err;
+    }
 
     const after = await getTargetTabState(tabId);
-    if (after.visible && after.tab.windowId === tab.windowId) {
+    if (after.visible && after.tab && after.tab.windowId === tab.windowId) {
       return dataUrl;
     }
-    // สลับแท็บ/ย้ายหน้าต่างระหว่างแคป → ทิ้งเฟรมนี้
+    // สลับแท็บ/ย้ายหน้าต่างระหว่างแคป → ทิ้งเฟรมนี้ แล้วหยุดรอ
+    await markPaused();
   }
   return null;
 }
+
+/**
+ * ส่ง SCROLL_TO พร้อม timeout: ถ้าหน้าเว็บไม่ตอบ (เช่น แท็บถูกซ่อนจน requestAnimationFrame ไม่ทำงาน)
+ * ให้รอแท็บกลับมาแสดงแล้วลองใหม่ 1 ครั้ง แทนที่จะค้างตลอดไป
+ * คืน null เมื่อผู้ใช้สั่งหยุดระหว่างรอ
+ */
+async function scrollTargetTab(tabId, startUrl, payload) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await sendToTab(tabId, payload, CONTENT_TIMEOUT_MS);
+    } catch (err) {
+      if (!(await tabExists(tabId))) throw new Error(TAB_CLOSED_MESSAGE);
+      if (/CONTENT_TIMEOUT/.test(err.message) && attempt === 0) {
+        const tab = await ensureTargetTabActive(tabId, startUrl);
+        if (!tab) return null;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+async function tabExists(tabId) {
+  if (currentSession.tabRemoved) return false;
+  try {
+    await chrome.tabs.get(tabId);
+    return true;
+  } catch (err) {
+    return isTransientTabError(err);
+  }
+}
+
+// ตรวจจับการสลับแท็บ/หน้าต่าง/ปิดแท็บทันที (ไม่ต้องรอถึงเฟรมถัดไป) เพื่อให้ badge ⏸ แสดงทันที
+chrome.tabs.onActivated?.addListener(({ tabId, windowId }) => {
+  if (currentSession.isCapturing && windowId === currentSession.windowId && tabId !== currentSession.tabId) {
+    markPaused();
+  }
+});
+
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (currentSession.isCapturing && windowId !== currentSession.windowId) {
+    markPaused();
+  }
+});
+
+chrome.tabs.onRemoved?.addListener((tabId) => {
+  if (currentSession.isCapturing && tabId === currentSession.tabId) {
+    currentSession.tabRemoved = true;
+  }
+});
 
 /**
  * ตรวจสอบว่า URL ของแท็บสามารถรัน Content Script ได้หรือไม่
@@ -295,7 +418,9 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     tabId: tab.id,
     windowId: tab.windowId,
     progress: 0,
-    frameCount: 0
+    frameCount: 0,
+    inactiveSince: null,
+    tabRemoved: false
   };
 
   let startupResponseSent = false;
@@ -311,7 +436,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
 
     // 2. สั่งเตรียมหน้าเว็บและเลื่อนไปบนสุด
     pagePrepared = true;
-    const prepRes = await sendToTab(tab.id, { type: 'PREPARE_PAGE', hideFixed: hideSticky });
+    const prepRes = await sendToTab(tab.id, { type: 'PREPARE_PAGE', hideFixed: hideSticky }, CONTENT_TIMEOUT_MS);
     if (!prepRes || !prepRes.ok) {
       throw new Error(prepRes?.error || 'ไม่สามารถเตรียมหน้าเว็บสำหรับการแคปได้');
     }
@@ -391,11 +516,12 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
       }
 
       // สั่งเลื่อนหน้าจอไปยังเฟรมถัดไป (พร้อมซ่อน Sticky/Fixed ตั้งแต่เฟรมที่ 2)
-      const scrollRes = await sendToTab(tab.id, {
+      const scrollRes = await scrollTargetTab(tab.id, tab.url, {
         type: 'SCROLL_TO',
         targetY: nextTargetY,
         hideFixed: hideSticky
       });
+      if (scrollRes === null) break; // ผู้ใช้สั่งหยุดระหว่างรอ
 
       if (!scrollRes || !scrollRes.ok) {
         if (scrollRes?.error) {
@@ -426,7 +552,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     // 3. คืนค่าหน้าเว็บกลับสู่สภาพปกติทันที
     // ถ้าแท็บถูกปิด/เปลี่ยนหน้าหลังแคปครบแล้ว ห้ามทิ้งเฟรมที่ได้มา (finally จะลองคืนค่าอีกครั้งอยู่แล้ว)
     try {
-      await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
+      await sendToTab(tab.id, { type: 'RESTORE_PAGE' }, CONTENT_TIMEOUT_MS);
     } catch (restoreError) {
       console.warn('ไม่สามารถคืนค่าสภาพหน้าเว็บหลังแคปครบ แต่จะบันทึกภาพต่อ', restoreError);
     } finally {
@@ -472,7 +598,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
   } finally {
     if (pagePrepared) {
       try {
-        await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
+        await sendToTab(tab.id, { type: 'RESTORE_PAGE' }, CONTENT_TIMEOUT_MS);
       } catch (restoreError) {
         console.error('ไม่สามารถคืนค่าสภาพหน้าเว็บหลังแคปได้', restoreError);
       }

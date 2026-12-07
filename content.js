@@ -519,6 +519,24 @@
     captureState.anchorInitialDocTop = 0;
   }
 
+  /**
+   * เรียก callback หลังเฟรมถัดไป แต่ไม่พึ่ง requestAnimationFrame อย่างเดียว:
+   * แท็บที่ถูกซ่อน (ผู้ใช้สลับแท็บ) Chrome จะหยุด rAF ทำให้ SCROLL_TO ไม่ตอบกลับและการแคปค้าง
+   * จึงมี setTimeout สำรองเสมอ (ทำงานแม้ถูก throttle) — เรียก callback เพียงครั้งเดียว
+   */
+  function afterNextFrame(callback) {
+    let done = false;
+    const run = () => {
+      if (done) return;
+      done = true;
+      callback();
+    };
+    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
+      requestAnimationFrame(run);
+    }
+    setTimeout(run, 120);
+  }
+
   // รับคำสั่งจาก Background Service Worker
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'PREPARE_PAGE') {
@@ -542,7 +560,7 @@
         scrollToY(initialRawTarget);
 
         // 2. รอให้ Scroll Event ของเว็บไซต์ทำงานเสร็จ (เช่น สลับคลาส Navbar เป็น fixed)
-        requestAnimationFrame(() => {
+        afterNextFrame(() => {
           setTimeout(() => {
             try {
               if (message.hideFixed) {
@@ -560,7 +578,7 @@
                 }
               }
 
-              requestAnimationFrame(() => {
+              afterNextFrame(() => {
                 try {
                   const metrics = getMetrics();
                   sendResponse({ ok: true, metrics });
