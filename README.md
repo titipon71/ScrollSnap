@@ -46,9 +46,6 @@ ScrollSnap/
 ├── manifest.json          # กำหนดค่า Manifest V3, สิทธิ์การใช้งาน และคีย์ลัด
 ├── background.js          # Service Worker ควบคุมลูปการแคปและอัปเดตสถานะ Badge
 ├── content.js             # สคริปต์จัดการการเลื่อนหน้าจอ, ซ่อน Sticky Header และชดเชย Layout Shift
-├── offscreen/             # รับสตรีมจากแท็บเป้าหมายและแปลงเฟรมเป็นภาพ
-│   ├── offscreen.html
-│   └── offscreen.js
 ├── popup/                 # หน้าต่างเมนูตั้งค่าและกดเริ่มแคป
 │   ├── popup.html
 │   ├── popup.css

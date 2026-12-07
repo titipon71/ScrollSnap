@@ -8,9 +8,7 @@
     "activeTab",
     "scripting",
     "storage",
-    "unlimitedStorage",
-    "tabCapture",
-    "offscreen"
+    "unlimitedStorage"
   ],
   "action": {
     "default_popup": "popup/popup.html",

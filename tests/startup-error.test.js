@@ -13,7 +13,7 @@ function runBackgroundWithActiveTab(activeTab) {
   const calls = {
     executeScript: 0,
     createPreview: 0,
-    getStreamId: 0
+    captureVisibleTab: 0
   };
   const chrome = {
     runtime: {
@@ -29,6 +29,9 @@ function runBackgroundWithActiveTab(activeTab) {
       },
       create() {
         calls.createPreview += 1;
+      },
+      captureVisibleTab() {
+        calls.captureVisibleTab += 1;
       }
     },
     scripting: {
@@ -36,11 +39,7 @@ function runBackgroundWithActiveTab(activeTab) {
         calls.executeScript += 1;
       }
     },
-    tabCapture: {
-      getMediaStreamId() {
-        calls.getStreamId += 1;
-      }
-    },
+
     commands: {
       onCommand: {
         addListener() {}
@@ -145,7 +144,7 @@ test('restricted active tab returns an error without starting capture', async ()
   assert.deepEqual(harness.calls, {
     executeScript: 0,
     createPreview: 0,
-    getStreamId: 0
+    captureVisibleTab: 0
   });
 });
 

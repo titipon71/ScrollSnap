@@ -7,12 +7,12 @@ let currentSession = {
   isCapturing: false,
   stopRequested: false,
   tabId: null,
+  windowId: null,
   progress: 0,
   frameCount: 0
 };
 
 const CAPTURE_INTERVAL_MS = 520;
-const OFFSCREEN_DOCUMENT_PATH = 'offscreen/offscreen.html';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -43,68 +43,20 @@ function sendToTab(tabId, payload) {
   });
 }
 
-async function ensureOffscreenDocument() {
-  const documentUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
-    documentUrls: [documentUrl]
-  });
-
-  if (contexts.length === 0) {
-    await chrome.offscreen.createDocument({
-      url: OFFSCREEN_DOCUMENT_PATH,
-      reasons: ['USER_MEDIA'],
-      justification: 'Capture frames from the selected tab for a full-page screenshot.'
+/**
+ * แคปหน้าจอส่วนที่มองเห็นอยู่ในปัจจุบัน (Visible Tab)
+ */
+function captureTabImage(windowId) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.captureVisibleTab(windowId, { format: 'png' }, (dataUrl) => {
+      const err = chrome.runtime.lastError;
+      if (err || !dataUrl) {
+        reject(new Error(err?.message || 'ไม่สามารถแคปหน้าจอได้'));
+      } else {
+        resolve(dataUrl);
+      }
     });
-  }
-}
-
-async function startTabCapture(tabId) {
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
-  await ensureOffscreenDocument();
-
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: 'TAB_CAPTURE_START',
-      streamId
-    });
-    if (!response?.ok) {
-      throw new Error(response?.error || 'ไม่สามารถเริ่มจับภาพแท็บเป้าหมายได้');
-    }
-  } catch (error) {
-    try {
-      await stopTabCapture();
-    } catch (cleanupError) {
-      console.error('ไม่สามารถปิดการจับภาพแท็บหลังเริ่มไม่สำเร็จได้', cleanupError);
-    }
-    throw error;
-  }
-}
-
-async function captureTabImage() {
-  const response = await chrome.runtime.sendMessage({ type: 'TAB_CAPTURE_FRAME' });
-  if (!response?.ok || !response.dataUrl) {
-    throw new Error(response?.error || 'ไม่สามารถอ่านเฟรมจากแท็บเป้าหมายได้');
-  }
-  return response.dataUrl;
-}
-
-async function stopTabCapture() {
-  const documentUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
-    documentUrls: [documentUrl]
   });
-  if (contexts.length === 0) return;
-
-  try {
-    const response = await chrome.runtime.sendMessage({ type: 'TAB_CAPTURE_STOP' });
-    if (!response?.ok) {
-      throw new Error(response?.error || 'ไม่สามารถหยุดการจับภาพแท็บได้');
-    }
-  } finally {
-    await chrome.offscreen.closeDocument();
-  }
 }
 
 /**
@@ -148,19 +100,15 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     isCapturing: true,
     stopRequested: false,
     tabId: tab.id,
+    windowId: tab.windowId,
     progress: 0,
     frameCount: 0
   };
 
   let startupResponseSent = false;
-  let tabCaptureStarted = false;
   let pagePrepared = false;
   try {
     await updateBadge('0%', '#4F46E5');
-
-    // จับสตรีมของแท็บเป้าหมายก่อนเริ่มเลื่อนหน้า
-    await startTabCapture(tab.id);
-    tabCaptureStarted = true;
 
     // 1. Inject content.js ลงในแท็บ
     await chrome.scripting.executeScript({
@@ -193,7 +141,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
       const frameStartTime = Date.now();
 
       // แคปภาพหน้าจอปัจจุบัน
-      const dataUrl = await captureTabImage();
+      const dataUrl = await captureTabImage(tab.windowId);
 
       // คำนวณว่าเฟรมนี้เป็นเฟรมแรก หรือเลื่อนต่อมาเท่าไหร่
       const isFirstFrame = frames.length === 0;
@@ -316,14 +264,6 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
         await sendToTab(tab.id, { type: 'RESTORE_PAGE' });
       } catch (restoreError) {
         console.error('ไม่สามารถคืนค่าสภาพหน้าเว็บหลังแคปได้', restoreError);
-      }
-    }
-    if (tabCaptureStarted) {
-      try {
-        await stopTabCapture();
-      } catch (cleanupError) {
-        console.error('ไม่สามารถปิดการจับภาพแท็บได้', cleanupError);
-        await updateBadge('ERR', '#EF4444');
       }
     }
     currentSession.isCapturing = false;
