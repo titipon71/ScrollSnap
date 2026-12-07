@@ -1,6 +1,9 @@
 const idleView = document.getElementById('idleView');
 const capturingView = document.getElementById('capturingView');
 const startBtn = document.getElementById('startBtn');
+const startBtnLabel = document.getElementById('startBtnLabel');
+const START_LABEL = 'แคปทั้งหน้าเว็บ (Full Page)';
+const STARTING_LABEL = 'กำลังเริ่ม…';
 const stopBtn = document.getElementById('stopBtn');
 const hideStickyToggle = document.getElementById('hideStickyToggle');
 const maxHeightSelect = document.getElementById('maxHeightSelect');
@@ -40,17 +43,40 @@ function saveSettings() {
 hideStickyToggle.addEventListener('change', saveSettings);
 maxHeightSelect.addEventListener('change', saveSettings);
 
+function setStarting(isStarting) {
+  startBtn.disabled = isStarting;
+  startBtnLabel.textContent = isStarting ? STARTING_LABEL : START_LABEL;
+}
+
+function showStartError(message) {
+  setStarting(false);
+  errorBox.textContent = message;
+  errorBox.classList.remove('hidden');
+}
+
 startBtn.addEventListener('click', () => {
+  if (startBtn.disabled) return;
   errorBox.classList.add('hidden');
   const options = saveSettings();
 
+  // Background จะตอบกลับเมื่อเตรียมหน้าเว็บเสร็จ (หรือล้มเหลว) ซึ่งอาจใช้เวลาประมาณ 0.5–2 วินาที
+  // จึงปิดปุ่มและแสดงสถานะ "กำลังเริ่ม…" กันกดซ้ำ
+  setStarting(true);
+
   chrome.runtime.sendMessage({ type: 'START_CAPTURE', options }, (res) => {
+    // อ่าน lastError เสมอ เพื่อไม่ให้เกิด "Unchecked runtime.lastError" เมื่อ service worker ไม่ตอบ
+    const runtimeError = chrome.runtime.lastError;
     if (res && res.ok) {
       // ปิด Popup ทันทีเพื่อไม่ให้บังหน้าจอหรือรบกวนเวลาแคป
       window.close();
     } else if (res && res.error) {
-      errorBox.textContent = res.error;
-      errorBox.classList.remove('hidden');
+      showStartError(res.error);
+    } else {
+      showStartError(
+        runtimeError?.message
+          ? `ไม่สามารถเริ่มแคปได้: ${runtimeError.message}`
+          : 'ไม่ได้รับการตอบกลับจากส่วนขยาย กรุณาลองอีกครั้ง'
+      );
     }
   });
 });

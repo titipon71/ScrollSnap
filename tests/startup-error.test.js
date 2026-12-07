@@ -61,7 +61,8 @@ function runBackgroundWithActiveTab(activeTab) {
   };
 }
 
-function createPopupHarness(response) {
+function createPopupHarness(response, { deferResponse = false, lastError } = {}) {
+  let pendingCallback = null;
   const elements = new Map();
   const handlers = new Map();
   let closeCount = 0;
@@ -99,8 +100,13 @@ function createPopupHarness(response) {
       }
     },
     runtime: {
+      get lastError() {
+        return lastError;
+      },
       sendMessage(_message, callback) {
-        if (callback) callback(response);
+        if (!callback) return;
+        if (deferResponse) pendingCallback = callback;
+        else callback(response);
       },
       onMessage: {
         addListener() {}
@@ -125,7 +131,11 @@ function createPopupHarness(response) {
 
   return {
     closeCount: () => closeCount,
-    errorBox: getElement('errorBox')
+    errorBox: getElement('errorBox'),
+    startBtn: getElement('startBtn'),
+    startBtnLabel: getElement('startBtnLabel'),
+    respond: (res) => pendingCallback(res),
+    click: () => handlers.get('startBtn:click')()
   };
 }
 
@@ -161,4 +171,35 @@ test('Popup still closes after a successful startup response', () => {
   const popup = createPopupHarness({ ok: true, started: true });
 
   assert.equal(popup.closeCount(), 1);
+});
+
+test('Popup shows "กำลังเริ่ม…" and disables the start button until the background answers', () => {
+  const popup = createPopupHarness(null, { deferResponse: true });
+
+  assert.equal(popup.startBtn.disabled, true);
+  assert.equal(popup.startBtnLabel.textContent, 'กำลังเริ่ม…');
+
+  popup.click(); // กดซ้ำต้องไม่ส่งข้อความซ้ำ/ไม่ error
+  assert.equal(popup.closeCount(), 0);
+
+  popup.respond({ ok: true, started: true });
+  assert.equal(popup.closeCount(), 1);
+});
+
+test('Popup re-enables the button and shows the error when startup fails', () => {
+  const popup = createPopupHarness(null, { deferResponse: true });
+
+  popup.respond({ ok: false, error: 'ข้อผิดพลาดทดสอบ' });
+
+  assert.equal(popup.startBtn.disabled, false);
+  assert.equal(popup.startBtnLabel.textContent, 'แคปทั้งหน้าเว็บ (Full Page)');
+  assert.equal(popup.errorBox.textContent, 'ข้อผิดพลาดทดสอบ');
+  assert.equal(popup.closeCount(), 0);
+});
+
+test('Popup recovers with a Thai message when the service worker never answers', () => {
+  const popup = createPopupHarness(undefined, { lastError: { message: 'The message port closed' } });
+
+  assert.equal(popup.startBtn.disabled, false);
+  assert.match(popup.errorBox.textContent, /ไม่สามารถเริ่มแคปได้: The message port closed/);
 });
