@@ -296,22 +296,30 @@ async function tabExists(tabId) {
 }
 
 // ตรวจจับการสลับแท็บ/หน้าต่าง/ปิดแท็บทันที (ไม่ต้องรอถึงเฟรมถัดไป) เพื่อให้ badge ⏸ แสดงทันที
+// (listener เดียวกันใช้ล้าง badge "!" ที่ค้างอยู่เมื่อผู้ใช้กลับมาที่แท็บที่เกิดเหตุ — ดู showErrorFeedback)
 chrome.tabs.onActivated?.addListener(({ tabId, windowId }) => {
-  if (currentSession.isCapturing && windowId === currentSession.windowId && tabId !== currentSession.tabId) {
-    markPaused();
+  if (captureInProgress()) {
+    if (windowId === currentSession.windowId && tabId !== currentSession.tabId) markPaused();
+    return;
   }
+  return maybeClearPendingError({ tabId, windowId });
 });
 
 chrome.windows?.onFocusChanged?.addListener((windowId) => {
-  if (currentSession.isCapturing && windowId !== currentSession.windowId) {
-    markPaused();
+  if (captureInProgress()) {
+    if (windowId !== currentSession.windowId) markPaused();
+    return;
   }
+  if (windowId == null || windowId < 0) return; // WINDOW_ID_NONE = ไปแอปอื่น
+  return maybeClearPendingError({ windowId });
 });
 
-chrome.tabs.onRemoved?.addListener((tabId) => {
+chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
   if (currentSession.isCapturing && tabId === currentSession.tabId) {
     currentSession.tabRemoved = true;
+    return;
   }
+  return markPendingErrorTabClosed(tabId, removeInfo && removeInfo.windowId);
 });
 
 /**
@@ -445,29 +453,137 @@ async function describeCaptureError(err, tabId) {
   return friendlyError(err);
 }
 
-let errorBadgeTimer = null;
+// ---------------------------------------------------------------------------
+// การแจ้ง error ผ่าน badge "!" + tooltip ที่ "ค้างไว้จนกว่าผู้ใช้จะเห็น"
+//
+// badge ทั้งหมดของ ScrollSnap เป็นแบบ global (setBadgeText/setTitle ไม่ระบุ tabId) จึงเห็นได้จากทุกแท็บ
+// และไม่มีค่า per-tab มาทับ — การล้างจึงล้างที่ global อย่างเดียว (ไม่ตั้งค่า per-tab เพราะค่า '' ของแท็บ
+// จะไปบัง badge global ของแท็บนั้นในครั้งถัดไป)
+//
+// ล้าง badge เมื่อ:
+//   1. ผู้ใช้กลับไปที่แท็บที่เกิดเหตุ (tabs.onActivated ของแท็บนั้น หรือ focus หน้าต่างที่แท็บนั้น active อยู่)
+//   2. ถ้าแท็บนั้นถูกปิดไปแล้ว: เมื่อผู้ใช้ activate แท็บใดก็ได้ / focus ในหน้าต่างเดิม
+//      (ถ้าหน้าต่างเดิมถูกปิดด้วย: แท็บหรือหน้าต่างใดก็ได้)
+//   3. ผู้ใช้คลิกไอคอน (popup เปิด → GET_STATUS ส่งข้อความไปแสดงใน popup แล้วล้าง)
+//   4. เริ่มแคปครั้งใหม่
+// เหตุการณ์ภายใน ERROR_CLEAR_GRACE_MS หลังแสดง error จะไม่นับ เพราะ Chrome activate แท็บข้างเคียง
+// เองทันทีตอนปิดแท็บ (อาจมาถึงหลังเราตั้ง error) ซึ่งไม่ได้แปลว่าผู้ใช้เห็นแล้ว
+// สถานะเก็บใน chrome.storage.session เพื่อให้ยังล้างได้ถูกต้องหลัง service worker ถูกปลุกใหม่
+// (ตัว badge/tooltip เองเบราว์เซอร์เก็บไว้ให้อยู่แล้วแม้ service worker จะหยุด)
+// ---------------------------------------------------------------------------
+const PENDING_ERROR_KEY = 'pendingError';
+
+/** กำลังแคปจริงอยู่ (ไม่นับช่วงเก็บกวาดหลังแสดง error แล้ว ซึ่งผู้ใช้อาจกลับมาที่แท็บพอดี) */
+function captureInProgress() {
+  return currentSession.isCapturing && !currentSession.errorShown;
+}
+const ERROR_CLEAR_GRACE_MS = 1000;
+let pendingErrorCache; // undefined = ยังไม่ได้โหลดจาก storage (เช่น หลัง service worker เริ่มใหม่)
+
+async function loadPendingError() {
+  if (pendingErrorCache !== undefined) return pendingErrorCache;
+  try {
+    const stored = await chrome.storage.session?.get(PENDING_ERROR_KEY);
+    pendingErrorCache = (stored && stored[PENDING_ERROR_KEY]) || null;
+  } catch (_) {
+    pendingErrorCache = null;
+  }
+  return pendingErrorCache;
+}
+
+async function savePendingError(value) {
+  pendingErrorCache = value || null;
+  try {
+    if (value) {
+      await chrome.storage.session?.set({ [PENDING_ERROR_KEY]: value });
+    } else {
+      await chrome.storage.session?.remove(PENDING_ERROR_KEY);
+    }
+  } catch (_) {}
+}
+
+function errorTooltip(message, tabTitle) {
+  const where = tabTitle ? `กลับไปที่แท็บ "${tabTitle}"` : 'กลับไปที่แท็บเดิม';
+  return `${DEFAULT_ACTION_TITLE}\n⚠️ ${message}\n(${where} หรือคลิกไอคอนเพื่อปิดการแจ้งเตือนนี้)`;
+}
 
 /**
  * แสดงข้อผิดพลาดแบบไม่ต้องพึ่ง popup: badge "!" + tooltip ของไอคอน (ใช้กับคีย์ลัดและข้อผิดพลาดกลางทาง)
+ * target: { tabId, windowId, tabClosed, tabTitle } = แท็บที่ผู้ใช้ต้องกลับไปดู
  */
-async function showErrorFeedback(message) {
+async function showErrorFeedback(message, target = {}) {
+  await savePendingError({
+    message,
+    tabId: target.tabId ?? null,
+    windowId: target.windowId ?? null,
+    tabClosed: Boolean(target.tabClosed),
+    tabTitle: target.tabClosed ? '' : target.tabTitle || '',
+    shownAt: now()
+  });
   await updateBadge('!', '#EF4444');
   try {
-    await chrome.action.setTitle({ title: `${DEFAULT_ACTION_TITLE}\n⚠️ ${message}` });
+    await chrome.action.setTitle({ title: errorTooltip(message, target.tabClosed ? '' : target.tabTitle) });
   } catch (_) {}
-  clearTimeout(errorBadgeTimer);
-  errorBadgeTimer = setTimeout(async () => {
-    await updateBadge('');
+}
+
+/** ล้าง badge "!" + tooltip (ไม่ทำอะไรถ้าไม่มี error ค้าง เพื่อไม่ไปลบ badge ความคืบหน้า) */
+async function clearErrorFeedback() {
+  const pending = await loadPendingError();
+  if (!pending) return false;
+  await savePendingError(null);
+  if (captureInProgress()) return true; // badge ตอนนี้เป็นของการแคปใหม่
+  await updateBadge('');
+  try {
+    await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+  } catch (_) {}
+  return true;
+}
+
+/** ผู้ใช้ "เห็น" error แล้วหรือยัง จากเหตุการณ์ { tabId } (onActivated) หรือ { windowId } (onFocusChanged) */
+async function isPendingErrorSeen(pending, { tabId = null, windowId = null }) {
+  if (pending.tabId != null && !pending.tabClosed) {
+    if (tabId != null) return tabId === pending.tabId;
     try {
-      await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
-    } catch (_) {}
-  }, 8000);
+      const tab = await chrome.tabs.get(pending.tabId);
+      return Boolean(tab.active) && tab.windowId === windowId;
+    } catch (_) {
+      // แท็บหายไปแล้ว → ใช้กฎของแท็บที่ถูกปิดด้านล่าง
+    }
+  }
+  if (pending.windowId == null || windowId === pending.windowId) return true;
+  try {
+    await chrome.windows.get(pending.windowId);
+    return false; // หน้าต่างเดิมยังอยู่ รอให้ผู้ใช้กลับไปที่หน้าต่างนั้น
+  } catch (_) {
+    return true; // หน้าต่างเดิมถูกปิด → แท็บ/หน้าต่างใดก็ได้
+  }
+}
+
+async function maybeClearPendingError(event) {
+  const pending = await loadPendingError();
+  if (!pending || captureInProgress()) return false;
+  if (now() - (pending.shownAt || 0) < ERROR_CLEAR_GRACE_MS) return false;
+  if (!(await isPendingErrorSeen(pending, event))) return false;
+  return clearErrorFeedback();
+}
+
+async function markPendingErrorTabClosed(tabId, windowId) {
+  const pending = await loadPendingError();
+  if (!pending || pending.tabId !== tabId || pending.tabClosed) return;
+  await savePendingError({
+    ...pending,
+    tabClosed: true,
+    windowId: windowId ?? pending.windowId
+  });
 }
 
 /**
  * กระบวนการหลักในการแคปหน้าจอยาวทีละเฟรม
  */
-async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
+/**
+ * meta.popup = true เมื่อเริ่มจาก popup: error ตอนเริ่มจะแสดงใน popup ที่เปิดรออยู่แล้ว จึงไม่ตั้ง badge ค้าง
+ */
+async function startFullPageCapture(tab, options = {}, onStarted = () => {}, meta = {}) {
   if (currentSession.isCapturing) {
     const response = { ok: false, error: 'กำลังแคปหน้าจออยู่แล้ว' };
     onStarted(response);
@@ -487,6 +603,9 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     return response;
   }
 
+  // เริ่มแคปใหม่ = ล้าง error เก่าที่ค้างอยู่ (ทำก่อนตั้ง isCapturing เพื่อให้ badge/tooltip ถูกล้างจริง)
+  await clearErrorFeedback();
+
   const hideSticky = options.hideSticky !== false;
   const maxHeightLimit = Number(options.maxHeight) || 20000;
 
@@ -498,7 +617,8 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     progress: 0,
     frameCount: 0,
     inactiveSince: null,
-    tabRemoved: false
+    tabRemoved: false,
+    errorShown: false
   };
 
   let startupResponseSent = false;
@@ -662,16 +782,30 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
       url: chrome.runtime.getURL('preview/preview.html')
     });
 
-    setTimeout(() => updateBadge(''), 1500);
+    setTimeout(async () => {
+      if (!currentSession.isCapturing && !(await loadPendingError())) updateBadge('');
+    }, 1500);
     return { ok: true };
   } catch (err) {
     const message = await describeCaptureError(err, tab.id);
+    let shownInPopup = false;
     if (!startupResponseSent) {
       onStarted({ ok: false, error: message });
       startupResponseSent = true;
+      shownInPopup = Boolean(meta.popup);
     }
 
-    await showErrorFeedback(message);
+    if (!shownInPopup) {
+      currentSession.errorShown = true;
+      await showErrorFeedback(message, {
+        tabId: tab.id,
+        windowId: currentSession.windowId ?? tab.windowId,
+        tabClosed: message === TAB_CLOSED_MESSAGE,
+        tabTitle: tab.title
+      });
+    } else {
+      await updateBadge('');
+    }
     return { ok: false, error: message };
   } finally {
     if (pagePrepared) {
@@ -688,11 +822,17 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
 // รับข้อความจาก Popup และ Content Script
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GET_STATUS') {
-    sendResponse({
-      isCapturing: currentSession.isCapturing,
-      progress: currentSession.progress,
-      frameCount: currentSession.frameCount
-    });
+    // popup เปิด = ผู้ใช้คลิกไอคอน: ส่ง error ที่ค้างไปแสดงใน popup แล้วถือว่าเห็นแล้ว (ล้าง badge)
+    (async () => {
+      const pending = currentSession.isCapturing ? null : await loadPendingError();
+      sendResponse({
+        isCapturing: currentSession.isCapturing,
+        progress: currentSession.progress,
+        frameCount: currentSession.frameCount,
+        lastError: pending ? pending.message : null
+      });
+      if (pending) await clearErrorFeedback();
+    })();
     return true;
   }
 
@@ -704,7 +844,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       // รอให้ stream และหน้าเว็บพร้อมก่อนปิด Popup เพื่อให้แสดงข้อผิดพลาดตอนเริ่มได้
-      startFullPageCapture(activeTab, message.options, sendResponse);
+      startFullPageCapture(activeTab, message.options, sendResponse, { popup: true });
     });
     return true;
   }
@@ -730,21 +870,23 @@ async function handleStartShortcut() {
     await updateBadge('...', '#F59E0B');
     return;
   }
+  let target = {};
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!activeTab) {
       await showErrorFeedback('ไม่พบแท็บที่กำลังเปิดอยู่');
       return;
     }
+    target = { tabId: activeTab.id, windowId: activeTab.windowId, tabTitle: activeTab.title };
     const stored = await chrome.storage.local.get(['captureSettings']);
     const settings = (stored && stored.captureSettings) || { hideSticky: true, maxHeight: 20000 };
     await startFullPageCapture(activeTab, settings, (response) => {
       if (!response.ok && !BUSY_MESSAGE_PATTERN.test(response.error || '')) {
-        showErrorFeedback(response.error || GENERIC_ERROR_MESSAGE);
+        showErrorFeedback(response.error || GENERIC_ERROR_MESSAGE, target);
       }
     });
   } catch (err) {
-    await showErrorFeedback(friendlyError(err));
+    await showErrorFeedback(friendlyError(err), target);
   }
 }
 

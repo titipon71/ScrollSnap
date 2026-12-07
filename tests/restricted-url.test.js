@@ -80,6 +80,8 @@ test('keyboard shortcut on a restricted tab reports the error via badge and tool
 
   assert.ok(harness.log.badgeText.includes('!'));
   assert.ok(harness.log.titles.some((t) => /ไม่สามารถแคปหน้าระบบ/.test(t)));
-  // badge ต้องถูกล้างด้วย timer (ไม่ค้างตลอดไป)
-  assert.ok(harness.timers.some((t) => t.ms === 8000));
+  // badge ค้างไว้ (ไม่มี timer ล้างอัตโนมัติ ~8 วิ แล้ว) จนกว่าผู้ใช้จะกลับมาที่แท็บ 3 หรือคลิกไอคอน
+  assert.ok(!harness.timers.some((t) => t.ms === 8000));
+  assert.equal(harness.sessionStore.pendingError.tabId, 3);
+  assert.equal(harness.log.badgeText.at(-1), '!');
 });

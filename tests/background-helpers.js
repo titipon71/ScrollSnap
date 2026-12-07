@@ -46,6 +46,17 @@ function loadBackground(overrides = {}) {
   ensureEvent('tabs', 'onActivated');
   ensureEvent('tabs', 'onRemoved');
   ensureEvent('windows', 'onFocusChanged');
+  // chrome.storage.session (จำลอง) — ส่ง sessionStore เดิมเข้า loadBackground ครั้งใหม่เพื่อจำลอง service worker เริ่มใหม่
+  const sessionStore = overrides.__sessionStore || {};
+  delete chrome.__sessionStore;
+  if (!chrome.storage) chrome.storage = {};
+  if (!chrome.storage.session) {
+    chrome.storage.session = {
+      get: async (key) => (key in sessionStore ? { [key]: JSON.parse(JSON.stringify(sessionStore[key])) } : {}),
+      set: async (obj) => { for (const [k, v] of Object.entries(obj)) sessionStore[k] = JSON.parse(JSON.stringify(v)); },
+      remove: async (key) => { delete sessionStore[key]; }
+    };
+  }
 
   // setTimeout แบบไม่รอจริง เพื่อให้ test เร็วและไม่ค้าง timer
   const timers = [];
@@ -57,7 +68,7 @@ function loadBackground(overrides = {}) {
   vm.runInNewContext(backgroundSource, context);
 
   return {
-    context, chrome, log, listeners, timers,
+    context, chrome, log, listeners, timers, sessionStore,
     call: (code) => vm.runInContext(code, context)
   };
 }

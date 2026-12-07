@@ -22,6 +22,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (status) => {
+    void chrome.runtime.lastError; // service worker ไม่ตอบ → ไม่ต้องแสดงอะไร
+    if (status && !status.isCapturing && status.lastError) {
+      // error ของการแคปครั้งก่อนที่ผู้ใช้ยังไม่เห็น (badge "!" ถูกล้างโดย background หลังตอบข้อความนี้)
+      errorBox.textContent = status.lastError;
+      errorBox.classList.remove('hidden');
+    }
     if (status && status.isCapturing) {
       // ถ้าระหว่างกำลังแคปอยู่แล้ว ผู้ใช้คลิกที่ไอคอน Extension อีกครั้ง ให้สั่งหยุดและรวมภาพทันทีตามที่ตกลงไว้
       chrome.runtime.sendMessage({ type: 'USER_STOP_CAPTURE' }, () => {
