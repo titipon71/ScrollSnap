@@ -450,7 +450,7 @@ let errorBadgeTimer = null;
 /**
  * แสดงข้อผิดพลาดแบบไม่ต้องพึ่ง popup: badge "!" + tooltip ของไอคอน (ใช้กับคีย์ลัดและข้อผิดพลาดกลางทาง)
  */
-async function reportError(message) {
+async function showErrorFeedback(message) {
   await updateBadge('!', '#EF4444');
   try {
     await chrome.action.setTitle({ title: `${DEFAULT_ACTION_TITLE}\n⚠️ ${message}` });
@@ -671,7 +671,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
       startupResponseSent = true;
     }
 
-    await reportError(message);
+    await showErrorFeedback(message);
     return { ok: false, error: message };
   } finally {
     if (pagePrepared) {
@@ -733,18 +733,18 @@ async function handleStartShortcut() {
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!activeTab) {
-      await reportError('ไม่พบแท็บที่กำลังเปิดอยู่');
+      await showErrorFeedback('ไม่พบแท็บที่กำลังเปิดอยู่');
       return;
     }
     const stored = await chrome.storage.local.get(['captureSettings']);
     const settings = (stored && stored.captureSettings) || { hideSticky: true, maxHeight: 20000 };
     await startFullPageCapture(activeTab, settings, (response) => {
       if (!response.ok && !BUSY_MESSAGE_PATTERN.test(response.error || '')) {
-        reportError(response.error || GENERIC_ERROR_MESSAGE);
+        showErrorFeedback(response.error || GENERIC_ERROR_MESSAGE);
       }
     });
   } catch (err) {
-    await reportError(friendlyError(err));
+    await showErrorFeedback(friendlyError(err));
   }
 }
 
