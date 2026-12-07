@@ -343,6 +343,47 @@ function isRestrictedUrl(url = '') {
 const FILE_ACCESS_MESSAGE =
   'ส่วนขยายยังไม่ได้รับสิทธิ์เข้าถึงไฟล์ในเครื่อง (file://) กรุณาเปิด "Allow access to file URLs" (อนุญาตให้เข้าถึง URL ของไฟล์) ที่หน้ารายละเอียดส่วนขยายใน chrome://extensions แล้วรีเฟรชหน้านี้';
 
+const FILE_ACCESS_UNKNOWN_URL_MESSAGE =
+  'ไม่สามารถอ่านที่อยู่ของหน้านี้ได้ ถ้าเป็นไฟล์ในเครื่อง (file://) กรุณาเปิด "Allow access to file URLs" (อนุญาตให้เข้าถึง URL ของไฟล์) ที่หน้ารายละเอียดส่วนขยายใน chrome://extensions แล้วรีเฟรชหน้านี้ — ถ้าเป็นหน้าระบบของเบราว์เซอร์ (chrome://, brave:// ฯลฯ) จะไม่สามารถแคปได้';
+
+/**
+ * ตรวจสิทธิ์ "Allow access to file URLs" (ค่าเริ่มต้นปิด) รองรับทั้งแบบ callback และ Promise
+ * ถ้า API ไม่มี (เช่นใน test) ถือว่าอนุญาต
+ */
+function isFileSchemeAccessAllowed() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome.extension || typeof chrome.extension.isAllowedFileSchemeAccess !== 'function') {
+        resolve(true);
+        return;
+      }
+      const maybePromise = chrome.extension.isAllowedFileSchemeAccess((allowed) => resolve(Boolean(allowed)));
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then((allowed) => resolve(Boolean(allowed)), () => resolve(true));
+      }
+    } catch (_) {
+      resolve(true);
+    }
+  });
+}
+
+/**
+ * ตรวจก่อนเริ่มแคปว่าหน้านี้แคปได้หรือไม่ คืนข้อความ error ภาษาไทย หรือ null ถ้าแคปได้
+ * หมายเหตุ: เมื่อปิด "Allow access to file URLs" Chrome ไม่เปิดเผย tab.url ของหน้า file://
+ * ให้ส่วนขยาย (activeTab ไม่ครอบคลุม file scheme) เดิมจึงเห็น URL ว่างแล้วตอบว่าเป็นหน้า restricted
+ */
+async function getStartupBlocker(tab) {
+  const url = tab.url || '';
+  if (!url || url.startsWith('file:')) {
+    const allowed = await isFileSchemeAccessAllowed();
+    if (!allowed) {
+      return url ? FILE_ACCESS_MESSAGE : FILE_ACCESS_UNKNOWN_URL_MESSAGE;
+    }
+  }
+  if (isRestrictedUrl(url)) return RESTRICTED_PAGE_MESSAGE;
+  return null;
+}
+
 const RESTRICTED_PAGE_MESSAGE =
   'ไม่สามารถแคปหน้าระบบของเบราว์เซอร์ (chrome://, brave://, view-source: ฯลฯ) หรือหน้า Web Store ได้ กรุณาลองบนหน้าเว็บทั่วไป';
 
@@ -433,8 +474,15 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     return response;
   }
 
-  if (isRestrictedUrl(tab.url)) {
-    const response = { ok: false, error: RESTRICTED_PAGE_MESSAGE };
+  const blocker = await getStartupBlocker(tab);
+  if (blocker) {
+    const response = { ok: false, error: blocker };
+    onStarted(response);
+    return response;
+  }
+  // ตรวจซ้ำหลัง await เผื่อมีการเริ่มแคปซ้อนระหว่างรอ
+  if (currentSession.isCapturing) {
+    const response = { ok: false, error: 'กำลังแคปหน้าจออยู่แล้ว' };
     onStarted(response);
     return response;
   }
@@ -671,25 +719,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-// รองรับคีย์ลัด (Alt+Shift+S)
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command === 'start-capture') {
-    if (currentSession.isCapturing) {
-      currentSession.stopRequested = true;
+const BUSY_MESSAGE_PATTERN = /กำลังแคปหน้าจออยู่แล้ว/;
+
+/**
+ * คีย์ลัดไม่มี Popup: ทุกความล้มเหลวตอนเริ่ม (หรือ exception ใดๆ ใน handler) ต้องแสดงผ่าน badge ! + tooltip
+ */
+async function handleStartShortcut() {
+  if (currentSession.isCapturing) {
+    currentSession.stopRequested = true;
+    await updateBadge('...', '#F59E0B');
+    return;
+  }
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!activeTab) {
+      await reportError('ไม่พบแท็บที่กำลังเปิดอยู่');
       return;
     }
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (activeTab) {
-      const stored = await chrome.storage.local.get(['captureSettings']);
-      const settings = stored.captureSettings || { hideSticky: true, maxHeight: 20000 };
-      // คีย์ลัดไม่มี Popup จึงแสดง error ผ่าน badge + tooltip แทน
-      startFullPageCapture(activeTab, settings, (response) => {
-        if (!response.ok && !/กำลังแคปหน้าจออยู่แล้ว/.test(response.error)) {
-          reportError(response.error);
-        }
-      });
-    } else {
-      reportError('ไม่พบแท็บที่กำลังเปิดอยู่');
-    }
+    const stored = await chrome.storage.local.get(['captureSettings']);
+    const settings = (stored && stored.captureSettings) || { hideSticky: true, maxHeight: 20000 };
+    await startFullPageCapture(activeTab, settings, (response) => {
+      if (!response.ok && !BUSY_MESSAGE_PATTERN.test(response.error || '')) {
+        reportError(response.error || GENERIC_ERROR_MESSAGE);
+      }
+    });
+  } catch (err) {
+    await reportError(friendlyError(err));
+  }
+}
+
+// รองรับคีย์ลัด (Alt+Shift+S)
+chrome.commands.onCommand.addListener((command) => {
+  if (command === 'start-capture') {
+    return handleStartShortcut();
   }
 });
