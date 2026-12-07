@@ -231,6 +231,9 @@ async function stitchFrames(data) {
     const actualDimensions = `${canvas.width.toLocaleString()} × ${canvas.height.toLocaleString()}`;
     showToast(`⚠️ ย่อภาพจาก ${originalDimensions} px เป็น ${actualDimensions} px เพื่อเก็บภาพครบทั้งหน้า`);
   }
+  if (data.truncatedReason) {
+    showToast(`⚠️ ${data.truncatedReason}`, 6000);
+  }
   chrome.storage.local.remove(['latestCaptureData']);
 }
 

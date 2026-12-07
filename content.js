@@ -9,6 +9,9 @@
   }
   window.__longScreenshotInjected = true;
 
+  // ขนาดขั้นต่ำ (px) ของพื้นที่ scroll ที่มองเห็น ป้องกัน step เล็กจนต้องแคปเป็นพันเฟรม
+  const MIN_VISIBLE_SIZE = 50;
+
   let captureState = {
     isCapturing: false,
     scrollTarget: null, // 'window' หรือ DOM Element
@@ -213,8 +216,10 @@
 
       const visibleHeight = visibleBottom - visibleTop;
       const visibleWidth = visibleRight - visibleLeft;
-      if (visibleWidth <= 0 || visibleHeight <= 0) {
-        throw new Error('พื้นที่ของ scroll container ไม่อยู่ใน viewport');
+      if (visibleWidth < MIN_VISIBLE_SIZE || visibleHeight < MIN_VISIBLE_SIZE) {
+        throw new Error(
+          `พื้นที่ของ scroll container ที่มองเห็นเล็กเกินไป (${Math.round(visibleWidth)} × ${Math.round(visibleHeight)} px) ไม่สามารถแคปได้`
+        );
       }
 
       return {

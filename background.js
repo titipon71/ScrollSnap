@@ -13,6 +13,8 @@ let currentSession = {
 };
 
 const CAPTURE_INTERVAL_MS = 520;
+const MAX_FRAMES = 300; // เพดานจำนวนเฟรมต่อการแคป ป้องกัน loop ยาว/หน่วยความจำบวม
+const MIN_STEP_HEIGHT = 50; // px ต่ำสุดของความสูงต่อเฟรม
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -321,6 +323,11 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     const pageTitle = metrics.pageTitle;
     const pageUrl = metrics.pageUrl;
     const frames = [];
+    let truncatedReason = null;
+
+    if (metrics.stepHeight < MIN_STEP_HEIGHT) {
+      throw new Error(`พื้นที่เลื่อนที่มองเห็นเล็กเกินไป (${Math.round(metrics.stepHeight)} px) ไม่สามารถแคปได้`);
+    }
 
     // รอให้หน้าเว็บเลื่อนขึ้นบนสุดและแสดงผลนิ่งก่อนแคปเฟรมแรก
     await sleep(350);
@@ -368,6 +375,11 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
         break;
       }
 
+      if (frames.length >= MAX_FRAMES) {
+        truncatedReason = `ถึงเพดาน ${MAX_FRAMES} เฟรม ภาพจึงไม่ครบทั้งหน้า`;
+        break;
+      }
+
       // คำนวณระยะเลื่อนถัดไป
       const nextTargetY = Math.min(
         currentScrollTop + stepHeight,
@@ -393,6 +405,9 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
       }
 
       metrics = scrollRes.metrics;
+      if (metrics.stepHeight < MIN_STEP_HEIGHT) {
+        throw new Error(`พื้นที่เลื่อนที่มองเห็นเล็กเกินไป (${Math.round(metrics.stepHeight)} px) ไม่สามารถแคปได้`);
+      }
       const actualNewScrollTop = metrics.scrollTop;
 
       // ถ้าสั่งเลื่อนแล้วแต่หน้าเว็บไม่ขยับลงอีก แปลว่าสุดหน้าเว็บแล้ว
@@ -434,6 +449,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
         viewportWidth: metrics.viewportWidth,
         viewportHeight: metrics.viewportHeight,
         dpr: metrics.dpr,
+        truncatedReason,
         frames
       }
     });
