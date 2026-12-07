@@ -57,7 +57,12 @@ test('friendlyError translates known Chrome errors to Thai and passes unknown on
   assert.match(f('The extensions gallery cannot be scripted.'), /Web Store/);
   assert.match(f('Could not establish connection. Receiving end does not exist.'), /รีเฟรชหน้าเว็บ/);
   assert.match(f('No tab with id: 12.'), /ถูกปิด/);
-  assert.equal(f('something odd'), 'something odd');
+  assert.match(f('something odd'), /เกิดข้อผิดพลาดที่ไม่คาดคิด/);
+  assert.equal(f('ข้อความไทยของเราเอง'), 'ข้อความไทยของเราเอง');
+  assert.match(f('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received'), /ไม่ตอบสนอง/);
+  assert.match(f('CONTENT_TIMEOUT: SCROLL_TO'), /ไม่ตอบสนอง/);
+  assert.match(f('Tabs cannot be edited right now (user may be dragging a tab).'), /ลาก/);
+  assert.match(f('Cannot access contents of url "chrome://newtab/".'), /หน้าระบบของเบราว์เซอร์/);
 });
 
 test('keyboard shortcut on a restricted tab reports the error via badge and tooltip', async () => {

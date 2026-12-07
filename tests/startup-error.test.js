@@ -115,6 +115,7 @@ function createPopupHarness(response, { deferResponse = false, lastError } = {})
   };
   const context = {
     chrome,
+    console: { warn() {}, log() {}, error() {} },
     document: {
       getElementById: getElement,
       addEventListener() {}
@@ -201,5 +202,6 @@ test('Popup recovers with a Thai message when the service worker never answers',
   const popup = createPopupHarness(undefined, { lastError: { message: 'The message port closed' } });
 
   assert.equal(popup.startBtn.disabled, false);
-  assert.match(popup.errorBox.textContent, /ไม่สามารถเริ่มแคปได้: The message port closed/);
+  assert.match(popup.errorBox.textContent, /ไม่สามารถเริ่มแคปได้ เพราะส่วนขยายไม่ตอบสนอง/);
+  assert.doesNotMatch(popup.errorBox.textContent, /[A-Za-z]{4,}/);
 });

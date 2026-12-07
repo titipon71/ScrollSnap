@@ -291,7 +291,7 @@ async function tabExists(tabId) {
     await chrome.tabs.get(tabId);
     return true;
   } catch (err) {
-    return isTransientTabError(err);
+    return !/No tab with id/i.test((err && err.message) || '');
   }
 }
 
@@ -340,38 +340,68 @@ function isRestrictedUrl(url = '') {
   return false;
 }
 
+const FILE_ACCESS_MESSAGE =
+  'ส่วนขยายยังไม่ได้รับสิทธิ์เข้าถึงไฟล์ในเครื่อง (file://) กรุณาเปิด "Allow access to file URLs" (อนุญาตให้เข้าถึง URL ของไฟล์) ที่หน้ารายละเอียดส่วนขยายใน chrome://extensions แล้วรีเฟรชหน้านี้';
+
 const RESTRICTED_PAGE_MESSAGE =
   'ไม่สามารถแคปหน้าระบบของเบราว์เซอร์ (chrome://, brave://, view-source: ฯลฯ) หรือหน้า Web Store ได้ กรุณาลองบนหน้าเว็บทั่วไป';
 
+const GENERIC_ERROR_MESSAGE = 'เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างแคปหน้าจอ กรุณารีเฟรชหน้าเว็บแล้วลองอีกครั้ง';
+const THAI_TEXT = /[\u0E00-\u0E7F]/;
+
 /**
  * แปลข้อความ error ภาษาอังกฤษของ Chrome เป็นข้อความภาษาไทยที่ผู้ใช้เข้าใจ
- * ข้อความที่ไม่รู้จักจะถูกส่งต่อตามเดิม
+ * - ข้อความที่เป็นภาษาไทยอยู่แล้ว (ข้อความของเราเอง) ส่งต่อตามเดิม
+ * - ข้อความภาษาอังกฤษที่ไม่รู้จัก → ข้อความไทยทั่วไป (ข้อความดิบเขียนลง console เพื่อ debug)
  */
 function friendlyError(err) {
   const raw = (err && err.message) || String(err || '');
 
+  if (!raw) return GENERIC_ERROR_MESSAGE;
+  if (THAI_TEXT.test(raw)) return raw;
+
   if (/file:\/\/\/?.*(permission|access)|Cannot access contents of url "file:/i.test(raw)) {
-    return 'ไม่สามารถเข้าถึงไฟล์ในเครื่องได้ กรุณาเปิด "Allow access to file URLs" ที่หน้ารายละเอียดส่วนขยายใน chrome://extensions';
+    return FILE_ACCESS_MESSAGE;
   }
-  if (/extensions gallery cannot be scripted|cannot access a chrome(-extension)?:\/\//i.test(raw)) {
+  if (/extensions gallery cannot be scripted|cannot access a chrome(-extension)?:\/\/|Cannot access contents of url "(chrome|edge|brave|about|devtools|view-source|chrome-extension|chrome-untrusted)/i.test(raw)) {
     return RESTRICTED_PAGE_MESSAGE;
   }
   if (/Cannot access contents of (the )?(page|url)|activeTab|Missing host permission/i.test(raw)) {
     return 'ไม่มีสิทธิ์เข้าถึงหน้านี้ กรุณาคลิกไอคอนส่วนขยายบนแท็บนี้อีกครั้ง หรือรีเฟรชหน้าเว็บแล้วลองใหม่';
   }
-  if (/Receiving end does not exist|Could not establish connection|message port closed/i.test(raw)) {
+  if (/No tab with id|tab was closed/i.test(raw)) {
+    return TAB_CLOSED_MESSAGE;
+  }
+  if (/Tabs cannot be edited right now|user may be dragging/i.test(raw)) {
+    return 'กำลังลากหรือย้ายแท็บอยู่ กรุณาลองใหม่อีกครั้ง';
+  }
+  if (/CONTENT_TIMEOUT/.test(raw)) {
+    return 'หน้าเว็บไม่ตอบสนอง กรุณารีเฟรชหน้าเว็บแล้วลองอีกครั้ง';
+  }
+  if (/Receiving end does not exist|Could not establish connection|message port closed|message channel closed before a response/i.test(raw)) {
+    // ถ้าแท็บถูกปิดจริง startFullPageCapture จะเปลี่ยนเป็น TAB_CLOSED_MESSAGE ก่อนถึงตรงนี้
     return 'หน้าเว็บถูกโหลดใหม่หรือไม่ตอบสนอง กรุณารีเฟรชหน้าเว็บแล้วลองอีกครั้ง';
   }
   if (/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/i.test(raw)) {
     return 'แคปภาพถี่เกินข้อจำกัดของเบราว์เซอร์ กรุณาลองใหม่อีกครั้ง';
   }
-  if (/No tab with id|Tabs cannot be edited|tab was closed/i.test(raw)) {
-    return 'แท็บที่กำลังแคปถูกปิด';
-  }
   if (/No window with id|window was closed/i.test(raw)) {
     return 'หน้าต่างเบราว์เซอร์ที่กำลังแคปถูกปิด';
   }
-  return raw || 'เกิดข้อผิดพลาดระหว่างแคปหน้าจอ';
+
+  console.warn('ScrollSnap: unmapped error', raw);
+  return GENERIC_ERROR_MESSAGE;
+}
+
+/**
+ * ข้อความ error สุดท้ายที่แสดงให้ผู้ใช้: ถ้าแท็บเป้าหมายหายไปแล้ว (onRemoved หรือ tabs.get ไม่เจอ)
+ * ให้ตอบว่าแท็บถูกปิดเสมอ ไม่ว่า error ดิบจะเป็นอะไร (เช่น "message channel closed...")
+ */
+async function describeCaptureError(err, tabId) {
+  if (tabId != null && (currentSession.tabRemoved || !(await tabExists(tabId)))) {
+    return TAB_CLOSED_MESSAGE;
+  }
+  return friendlyError(err);
 }
 
 let errorBadgeTimer = null;
@@ -587,7 +617,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     setTimeout(() => updateBadge(''), 1500);
     return { ok: true };
   } catch (err) {
-    const message = friendlyError(err);
+    const message = await describeCaptureError(err, tab.id);
     if (!startupResponseSent) {
       onStarted({ ok: false, error: message });
       startupResponseSent = true;

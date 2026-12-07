@@ -72,11 +72,9 @@ startBtn.addEventListener('click', () => {
     } else if (res && res.error) {
       showStartError(res.error);
     } else {
-      showStartError(
-        runtimeError?.message
-          ? `ไม่สามารถเริ่มแคปได้: ${runtimeError.message}`
-          : 'ไม่ได้รับการตอบกลับจากส่วนขยาย กรุณาลองอีกครั้ง'
-      );
+      // ไม่แสดงข้อความภาษาอังกฤษดิบให้ผู้ใช้ เก็บไว้ใน console สำหรับ debug
+      if (runtimeError?.message) console.warn('ScrollSnap popup:', runtimeError.message);
+      showStartError('ไม่สามารถเริ่มแคปได้ เพราะส่วนขยายไม่ตอบสนอง กรุณาลองอีกครั้ง');
     }
   });
 });
