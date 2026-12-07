@@ -66,6 +66,30 @@ const STORE_HOSTS = new Set([
   'microsoftedge.microsoft.com'
 ]);
 
+const CAPTURE_MAX_ATTEMPTS = 3;
+const CAPTURE_RETRY_BASE_MS = 600;
+
+function isRetryableCaptureError(err) {
+  return /MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND|image readback failed/i.test((err && err.message) || '');
+}
+
+/**
+ * แคปพร้อม retry + exponential backoff เมื่อโดน rate limit ของ captureVisibleTab
+ * (หรือ readback ล้มเหลวชั่วคราว) แทนที่จะทิ้งทุกเฟรมเพราะ error ครั้งเดียว
+ */
+async function captureWithRetry(windowId) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await captureTabImage(windowId);
+    } catch (err) {
+      if (!isRetryableCaptureError(err) || attempt >= CAPTURE_MAX_ATTEMPTS) {
+        throw err;
+      }
+      await sleep(CAPTURE_RETRY_BASE_MS * 2 ** (attempt - 1));
+    }
+  }
+}
+
 /**
  * ตรวจสอบว่า URL ของแท็บสามารถรัน Content Script ได้หรือไม่
  * ใช้ allowlist ของ protocol (http/https/file) จึงครอบคลุม chrome://, edge://, brave://,
@@ -209,7 +233,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
       const frameStartTime = Date.now();
 
       // แคปภาพหน้าจอปัจจุบัน
-      const dataUrl = await captureTabImage(tab.windowId);
+      const dataUrl = await captureWithRetry(tab.windowId);
 
       // คำนวณว่าเฟรมนี้เป็นเฟรมแรก หรือเลื่อนต่อมาเท่าไหร่
       const isFirstFrame = frames.length === 0;
