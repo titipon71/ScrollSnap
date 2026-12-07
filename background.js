@@ -59,19 +59,90 @@ function captureTabImage(windowId) {
   });
 }
 
+const DEFAULT_ACTION_TITLE = 'LongScreenshot - แคปหน้าจอยาว';
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
+const STORE_HOSTS = new Set([
+  'chromewebstore.google.com',
+  'microsoftedge.microsoft.com'
+]);
+
 /**
  * ตรวจสอบว่า URL ของแท็บสามารถรัน Content Script ได้หรือไม่
+ * ใช้ allowlist ของ protocol (http/https/file) จึงครอบคลุม chrome://, edge://, brave://,
+ * view-source:, devtools://, chrome-extension://, chrome-untrusted://, about:, data: ฯลฯ โดยอัตโนมัติ
+ * และ parse ด้วย URL เพื่อไม่ให้ query string ที่บังเอิญมีชื่อ Web Store ถูกตีว่า restricted
  */
 function isRestrictedUrl(url = '') {
-  return (
-    !url ||
-    url.startsWith('chrome://') ||
-    url.startsWith('edge://') ||
-    url.startsWith('about:') ||
-    url.startsWith('chrome-extension://') ||
-    url.includes('chrome.google.com/webstore') ||
-    url.includes('chromewebstore.google.com')
-  );
+  if (!url) return true;
+
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (_) {
+    return true;
+  }
+
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) return true;
+  if (parsed.protocol === 'file:') return false;
+
+  const host = parsed.hostname.toLowerCase();
+  if (STORE_HOSTS.has(host)) return true;
+  if (host === 'chrome.google.com' && parsed.pathname.startsWith('/webstore')) return true;
+  if (host === 'microsoftedge.microsoft.com' && parsed.pathname.startsWith('/addons')) return true;
+  return false;
+}
+
+const RESTRICTED_PAGE_MESSAGE =
+  'ไม่สามารถแคปหน้าระบบของเบราว์เซอร์ (chrome://, brave://, view-source: ฯลฯ) หรือหน้า Web Store ได้ กรุณาลองบนหน้าเว็บทั่วไป';
+
+/**
+ * แปลข้อความ error ภาษาอังกฤษของ Chrome เป็นข้อความภาษาไทยที่ผู้ใช้เข้าใจ
+ * ข้อความที่ไม่รู้จักจะถูกส่งต่อตามเดิม
+ */
+function friendlyError(err) {
+  const raw = (err && err.message) || String(err || '');
+
+  if (/file:\/\/\/?.*(permission|access)|Cannot access contents of url "file:/i.test(raw)) {
+    return 'ไม่สามารถเข้าถึงไฟล์ในเครื่องได้ กรุณาเปิด "Allow access to file URLs" ที่หน้ารายละเอียดส่วนขยายใน chrome://extensions';
+  }
+  if (/extensions gallery cannot be scripted|cannot access a chrome(-extension)?:\/\//i.test(raw)) {
+    return RESTRICTED_PAGE_MESSAGE;
+  }
+  if (/Cannot access contents of (the )?(page|url)|activeTab|Missing host permission/i.test(raw)) {
+    return 'ไม่มีสิทธิ์เข้าถึงหน้านี้ กรุณาคลิกไอคอนส่วนขยายบนแท็บนี้อีกครั้ง หรือรีเฟรชหน้าเว็บแล้วลองใหม่';
+  }
+  if (/Receiving end does not exist|Could not establish connection|message port closed/i.test(raw)) {
+    return 'หน้าเว็บถูกโหลดใหม่หรือไม่ตอบสนอง กรุณารีเฟรชหน้าเว็บแล้วลองอีกครั้ง';
+  }
+  if (/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/i.test(raw)) {
+    return 'แคปภาพถี่เกินข้อจำกัดของเบราว์เซอร์ กรุณาลองใหม่อีกครั้ง';
+  }
+  if (/No tab with id|Tabs cannot be edited|tab was closed/i.test(raw)) {
+    return 'แท็บที่กำลังแคปถูกปิด';
+  }
+  if (/No window with id|window was closed/i.test(raw)) {
+    return 'หน้าต่างเบราว์เซอร์ที่กำลังแคปถูกปิด';
+  }
+  return raw || 'เกิดข้อผิดพลาดระหว่างแคปหน้าจอ';
+}
+
+let errorBadgeTimer = null;
+
+/**
+ * แสดงข้อผิดพลาดแบบไม่ต้องพึ่ง popup: badge "!" + tooltip ของไอคอน (ใช้กับคีย์ลัดและข้อผิดพลาดกลางทาง)
+ */
+async function reportError(message) {
+  await updateBadge('!', '#EF4444');
+  try {
+    await chrome.action.setTitle({ title: `${DEFAULT_ACTION_TITLE}\n⚠️ ${message}` });
+  } catch (_) {}
+  clearTimeout(errorBadgeTimer);
+  errorBadgeTimer = setTimeout(async () => {
+    await updateBadge('');
+    try {
+      await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+    } catch (_) {}
+  }, 8000);
 }
 
 /**
@@ -85,10 +156,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
   }
 
   if (isRestrictedUrl(tab.url)) {
-    const response = {
-      ok: false,
-      error: 'ไม่สามารถแคปหน้าระบบของเบราว์เซอร์หรือ Chrome Web Store ได้ กรุณาลองบนหน้าเว็บทั่วไป'
-    };
+    const response = { ok: false, error: RESTRICTED_PAGE_MESSAGE };
     onStarted(response);
     return response;
   }
@@ -247,17 +315,14 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}) {
     setTimeout(() => updateBadge(''), 1500);
     return { ok: true };
   } catch (err) {
+    const message = friendlyError(err);
     if (!startupResponseSent) {
-      onStarted({
-        ok: false,
-        error: err.message || 'เกิดข้อผิดพลาดระหว่างเริ่มแคปหน้าจอ'
-      });
+      onStarted({ ok: false, error: message });
       startupResponseSent = true;
     }
 
-    await updateBadge('ERR', '#EF4444');
-    setTimeout(() => updateBadge(''), 3000);
-    return { ok: false, error: err.message || 'เกิดข้อผิดพลาดระหว่างแคปหน้าจอ' };
+    await reportError(message);
+    return { ok: false, error: message };
   } finally {
     if (pagePrepared) {
       try {
@@ -315,7 +380,14 @@ chrome.commands.onCommand.addListener(async (command) => {
     if (activeTab) {
       const stored = await chrome.storage.local.get(['captureSettings']);
       const settings = stored.captureSettings || { hideSticky: true, maxHeight: 20000 };
-      startFullPageCapture(activeTab, settings);
+      // คีย์ลัดไม่มี Popup จึงแสดง error ผ่าน badge + tooltip แทน
+      startFullPageCapture(activeTab, settings, (response) => {
+        if (!response.ok && !/กำลังแคปหน้าจออยู่แล้ว/.test(response.error)) {
+          reportError(response.error);
+        }
+      });
+    } else {
+      reportError('ไม่พบแท็บที่กำลังเปิดอยู่');
     }
   }
 });
