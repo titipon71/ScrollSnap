@@ -1,13 +1,13 @@
 /**
- * LongScreenshot Content Script
+ * ScrollSnap Content Script
  * จัดการการค้นหา Scroll Container, เลื่อนหน้าจอ, ซ่อน Sticky/Fixed elements,
  * ชดเชยระยะ Layout Shift เมื่อ Navbar เปลี่ยนเป็น fixed และดักปุ่ม Esc
  */
 (() => {
-  if (window.__longScreenshotInjected) {
+  if (window.__scrollSnapInjected) {
     return;
   }
-  window.__longScreenshotInjected = true;
+  window.__scrollSnapInjected = true;
 
   // ขนาดขั้นต่ำ (px) ของพื้นที่ scroll ที่มองเห็น ป้องกัน step เล็กจนต้องแคปเป็นพันเฟรม
   const MIN_VISIBLE_SIZE = 50;
@@ -442,7 +442,7 @@
     }
 
     const styleEl = document.createElement('style');
-    styleEl.id = '__longscreenshot_hide_scrollbars__';
+    styleEl.id = '__scrollsnap_hide_scrollbars__';
     styleEl.textContent = `
       * {
         scroll-behavior: auto !important;

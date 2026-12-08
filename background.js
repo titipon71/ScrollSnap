@@ -1,5 +1,5 @@
 /**
- * LongScreenshot Background Service Worker
+ * ScrollSnap Background Service Worker
  * ประสานงานระหว่าง Popup, Content Script และหน้า Preview
  */
 
@@ -76,7 +76,7 @@ function captureTabImage(windowId) {
   });
 }
 
-const DEFAULT_ACTION_TITLE = 'LongScreenshot - แคปหน้าจอยาว';
+const DEFAULT_ACTION_TITLE = 'ScrollSnap - แคปหน้าจอยาว';
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
 const STORE_HOSTS = new Set([
   'chromewebstore.google.com',

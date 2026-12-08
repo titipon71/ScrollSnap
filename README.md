@@ -1,6 +1,6 @@
 # 📸 ScrollSnap — Full Page Screenshot Extension
 
-**ScrollSnap** (LongScreenshot) เป็นส่วนขยายเบราว์เซอร์ (Browser Extension) บนมาตรฐาน **Manifest V3** สำหรับแคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Scrolling Screenshot) โดยอัตโนมัติ พัฒนาด้วย Vanilla JavaScript ล้วน โหลดไว ไม่พึ่งพาไลบรารีภายนอก ใช้ได้กับเบราว์เซอร์ตระกูล Chromium เวอร์ชัน 116 ขึ้นไป เช่น Chrome, Microsoft Edge และ Brave
+**ScrollSnap** เป็นส่วนขยายเบราว์เซอร์ (Browser Extension) บนมาตรฐาน **Manifest V3** สำหรับแคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Scrolling Screenshot) โดยอัตโนมัติ พัฒนาด้วย Vanilla JavaScript ล้วน โหลดไว ไม่พึ่งพาไลบรารีภายนอก ใช้ได้กับเบราว์เซอร์ตระกูล Chromium เวอร์ชัน 116 ขึ้นไป เช่น Chrome, Microsoft Edge และ Brave
 
 ---
 
@@ -27,7 +27,7 @@
 2. เปิดเบราว์เซอร์ Chrome, Microsoft Edge หรือ Brave แล้วไปที่หน้า `chrome://extensions/` (หรือ `edge://extensions/`, `brave://extensions/`)
 3. เปิดสวิตช์ **Developer mode** (โหมดนักพัฒนา) ที่มุมขวาบน
 4. คลิกปุ่ม **Load unpacked** (โหลดส่วนขยายที่ยังไม่ได้แพ็ก)
-5. เลือกโฟลเดอร์โปรเจกต์ `ScrollSnap` (หรือ `LongScreenshot`)
+5. เลือกโฟลเดอร์โปรเจกต์ `ScrollSnap`
 
 ---
 
