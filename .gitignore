@@ -15,3 +15,6 @@ dist/
 *.zip
 *.crx
 *.pem
+
+# Local code review notes
+/CODE_REVIEW.md

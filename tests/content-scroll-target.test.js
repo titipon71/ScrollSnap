@@ -1,0 +1,145 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const contentSource = fs.readFileSync(path.resolve(__dirname, '..', 'content.js'), 'utf8');
+
+/** DOM จำลองขั้นต่ำสำหรับ content.js */
+class FakeEl {
+  constructor({ tag = 'DIV', rect = { top: 0, left: 0, width: 0, height: 0 }, scrollHeight = 0, clientHeight = 0, computed = {} } = {}) {
+    this.tagName = tag;
+    this._rect = rect;
+    this.scrollHeight = scrollHeight;
+    this.clientHeight = clientHeight;
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
+    this._computed = { overflowY: 'visible', position: 'static', display: 'block', visibility: 'visible', ...computed };
+    const props = new Map();
+    this.style = {
+      setProperty: (k, v, p) => props.set(k, { v, p }),
+      getPropertyValue: (k) => props.get(k)?.v || '',
+      getPropertyPriority: (k) => props.get(k)?.p || '',
+      removeProperty: (k) => props.delete(k)
+    };
+  }
+  getBoundingClientRect() {
+    const r = this._rect;
+    return { ...r, bottom: r.top + r.height, right: r.left + r.width };
+  }
+  closest() { return null; }
+  contains(other) { return other === this; }
+  getAttribute() { return null; }
+  remove() { this.removed = true; }
+}
+
+function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComputed = {}, htmlComputed = {}, elements = [] }) {
+  const html = new FakeEl({ tag: 'HTML', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: htmlComputed });
+  const body = new FakeEl({ tag: 'BODY', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: bodyComputed });
+  const head = { children: [], appendChild(el) { this.children.push(el); } };
+  const all = [html, body, ...elements];
+  let messageListener;
+  const listeners = new Map();
+
+  const window = {
+    innerWidth: viewport.w,
+    innerHeight: viewport.h,
+    devicePixelRatio: 1,
+    scrollY: 0,
+    scrollX: 0,
+    location: { href: 'file:///tiny.html' },
+    scrollTo({ top }) { window.scrollY = Math.max(0, Math.min(top, docScrollHeight - viewport.h)); },
+    getComputedStyle: (el) => el._computed,
+    addEventListener: (t, fn) => listeners.set(t, fn),
+    removeEventListener: (t) => listeners.delete(t)
+  };
+  const document = {
+    documentElement: html,
+    scrollingElement: html,
+    body,
+    head,
+    hidden: false,
+    title: 'tiny',
+    querySelectorAll: () => all,
+    contains: (el) => all.includes(el),
+    createElement: (tag) => new FakeEl({ tag: tag.toUpperCase() })
+  };
+  const chrome = {
+    runtime: {
+      onMessage: { addListener: (l) => { messageListener = l; } },
+      sendMessage: () => Promise.resolve()
+    }
+  };
+  const context = {
+    window, document, chrome, console, Math, Error, Number, Set, Map, String,
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    setTimeout, clearTimeout
+  };
+  vm.runInNewContext(contentSource, context);
+
+  return {
+    head,
+    listeners,
+    send: (msg) => new Promise((resolve) => messageListener(msg, {}, resolve))
+  };
+}
+
+const scroller = (visibleHeight, { top } = {}) =>
+  new FakeEl({
+    rect: { top: top ?? 800 - visibleHeight, left: 0, width: 1000, height: 600 },
+    scrollHeight: 5000,
+    clientHeight: 600,
+    computed: { overflowY: 'auto' }
+  });
+
+test('E1 (tiny.html): a 40px overflow div does not block capture when the document itself scrolls', async () => {
+  const tinyDiv = new FakeEl({
+    rect: { top: 0, left: 0, width: 1000, height: 40 },
+    scrollHeight: 3000,
+    clientHeight: 40,
+    computed: { overflowY: 'auto' }
+  });
+  // เหมือน tiny.html: body overflow:hidden (html ไม่ได้ hidden) และ body สูง 2040px
+  const page = loadContent({ docScrollHeight: 2040, bodyComputed: { overflowY: 'hidden' }, elements: [tinyDiv] });
+
+  const res = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.info.targetType, 'window');
+  assert.equal(res.info.stepHeight, 800);
+});
+
+test('N7/E1: a chosen scroll container with <50px visible height is rejected with "เล็กเกินไป" and the page is restored', async () => {
+  // เอกสารไม่เลื่อน มีเพียง scroll container ใหญ่ที่เลื่อนจนเหลือมองเห็นแค่ 30px ล่างจอ
+  const page = loadContent({ docScrollHeight: 800, elements: [scroller(30)] });
+
+  const res = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+
+  assert.equal(res.ok, false);
+  assert.match(res.error, /เล็กเกินไป/);
+  assert.match(res.error, /× 30 px/);
+  // cleanupPage ถูกเรียก: style ที่ซ่อน scrollbar ถูกลบ และ Esc listener ถูกถอด
+  assert.equal(page.head.children.length, 1);
+  assert.equal(page.head.children[0].removed, true);
+  assert.equal(page.listeners.has('keydown'), false);
+});
+
+test('N7: exactly 50px visible is accepted, 49px is rejected', async () => {
+  const ok = await loadContent({ docScrollHeight: 800, elements: [scroller(50)] }).send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.info.targetType, 'element');
+  assert.equal(ok.info.stepHeight, 50);
+
+  const bad = await loadContent({ docScrollHeight: 800, elements: [scroller(49)] }).send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /เล็กเกินไป/);
+});
+
+test('a normally visible inner scroll container is captured as an element target', async () => {
+  const page = loadContent({ docScrollHeight: 800, elements: [scroller(600, { top: 100 })] });
+  const res = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.info.targetType, 'element');
+  assert.equal(res.info.stepHeight, 600);
+});
