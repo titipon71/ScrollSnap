@@ -14,6 +14,9 @@ let currentSession = {
   tabRemoved: false
 };
 
+// true ระหว่างช่วงเริ่มแคป (ก่อน currentSession.isCapturing เป็น true) เพื่อกันการเริ่มซ้อน
+let startInFlight = false;
+
 const CAPTURE_INTERVAL_MS = 520;
 const MAX_FRAMES = 300; // เพดานจำนวนเฟรมต่อการแคป ป้องกัน loop ยาว/หน่วยความจำบวม
 const MIN_STEP_HEIGHT = 50; // px ต่ำสุดของความสูงต่อเฟรม
@@ -584,42 +587,50 @@ async function markPendingErrorTabClosed(tabId, windowId) {
  * meta.popup = true เมื่อเริ่มจาก popup: error ตอนเริ่มจะแสดงใน popup ที่เปิดรออยู่แล้ว จึงไม่ตั้ง badge ค้าง
  */
 async function startFullPageCapture(tab, options = {}, onStarted = () => {}, meta = {}) {
-  if (currentSession.isCapturing) {
+  // ตรวจแบบ synchronous ก่อน await ใดๆ: กันการเริ่มซ้อน (กดคีย์ลัดรัว / popup + คีย์ลัด)
+  if (currentSession.isCapturing || (startInFlight && !meta.lockHeld)) {
     const response = { ok: false, error: 'กำลังแคปหน้าจออยู่แล้ว' };
     onStarted(response);
     return response;
   }
 
-  const blocker = await getStartupBlocker(tab);
-  if (blocker) {
-    const response = { ok: false, error: blocker };
-    onStarted(response);
-    return response;
-  }
-  // ตรวจซ้ำหลัง await เผื่อมีการเริ่มแคปซ้อนระหว่างรอ
-  if (currentSession.isCapturing) {
-    const response = { ok: false, error: 'กำลังแคปหน้าจออยู่แล้ว' };
-    onStarted(response);
-    return response;
+  startInFlight = true;
+  try {
+    const blocker = await getStartupBlocker(tab);
+    if (blocker) {
+      const response = { ok: false, error: blocker };
+      onStarted(response);
+      return response;
+    }
+
+    // เริ่มแคปใหม่ = ล้าง error เก่าที่ค้างอยู่ (ทำก่อนตั้ง isCapturing เพื่อให้ badge/tooltip ถูกล้างจริง)
+    await clearErrorFeedback();
+
+    currentSession = {
+      isCapturing: true,
+      stopRequested: false,
+      tabId: tab.id,
+      windowId: tab.windowId,
+      progress: 0,
+      frameCount: 0,
+      inactiveSince: null,
+      tabRemoved: false,
+      errorShown: false
+    };
+  } finally {
+    // ปลดล็อกเมื่อ isCapturing = true แล้ว (ล็อกนั้นกันต่อเอง) หรือเมื่อ return ก่อนเวลา
+    startInFlight = false;
   }
 
-  // เริ่มแคปใหม่ = ล้าง error เก่าที่ค้างอยู่ (ทำก่อนตั้ง isCapturing เพื่อให้ badge/tooltip ถูกล้างจริง)
-  await clearErrorFeedback();
+  return runCaptureSession(tab, options, onStarted, meta);
+}
 
+/**
+ * ลูปแคปจริง เรียกหลัง startFullPageCapture ตั้ง currentSession แล้วเท่านั้น
+ */
+async function runCaptureSession(tab, options, onStarted, meta) {
   const hideSticky = options.hideSticky !== false;
   const maxHeightLimit = Number(options.maxHeight) || 20000;
-
-  currentSession = {
-    isCapturing: true,
-    stopRequested: false,
-    tabId: tab.id,
-    windowId: tab.windowId,
-    progress: 0,
-    frameCount: 0,
-    inactiveSince: null,
-    tabRemoved: false,
-    errorShown: false
-  };
 
   let startupResponseSent = false;
   let pagePrepared = false;
@@ -870,6 +881,10 @@ async function handleStartShortcut() {
     await updateBadge('...', '#F59E0B');
     return;
   }
+  // กดซ้ำระหว่างกำลังเริ่ม (ยังไม่ isCapturing) → เมิน ไม่เริ่มแคปตัวที่สอง
+  if (startInFlight) return;
+  // ถือล็อกตั้งแต่ก่อน await แรก แล้วส่งต่อให้ startFullPageCapture (lockHeld)
+  startInFlight = true;
   let target = {};
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -884,9 +899,11 @@ async function handleStartShortcut() {
       if (!response.ok && !BUSY_MESSAGE_PATTERN.test(response.error || '')) {
         showErrorFeedback(response.error || GENERIC_ERROR_MESSAGE, target);
       }
-    });
+    }, { lockHeld: true });
   } catch (err) {
     await showErrorFeedback(friendlyError(err), target);
+  } finally {
+    startInFlight = false;
   }
 }
 
