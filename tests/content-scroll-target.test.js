@@ -34,9 +34,9 @@ class FakeEl {
   remove() { this.removed = true; }
 }
 
-function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComputed = {}, htmlComputed = {}, elements = [] }) {
+function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComputed = {}, htmlComputed = {}, bodyProps = {}, elements = [] }) {
   const html = new FakeEl({ tag: 'HTML', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: htmlComputed });
-  const body = new FakeEl({ tag: 'BODY', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: bodyComputed });
+  const body = new FakeEl({ tag: 'BODY', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: bodyComputed, ...bodyProps });
   const head = { children: [], appendChild(el) { this.children.push(el); } };
   const all = [html, body, ...elements];
   let messageListener;
@@ -142,4 +142,29 @@ test('a normally visible inner scroll container is captured as an element target
   assert.equal(res.ok, true);
   assert.equal(res.info.targetType, 'element');
   assert.equal(res.info.stepHeight, 600);
+});
+
+test('body as the scroll container (html overflow hidden, body overflow auto) is captured as an element target', async () => {
+  // html{overflow:hidden;height:100%} body{height:100%;overflow-y:auto} ที่มีเนื้อหา 5000px
+  const page = loadContent({
+    docScrollHeight: 800,
+    htmlComputed: { overflowY: 'hidden' },
+    bodyComputed: { overflowY: 'auto' },
+    bodyProps: { scrollHeight: 5000, rect: { top: 0, left: 0, width: 1000, height: 800 } }
+  });
+  const res = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.info.targetType, 'element');
+  assert.equal(res.info.totalHeight, 5000);
+  assert.equal(res.info.stepHeight, 800);
+});
+
+test('a normal page whose body is overflow: visible still uses the window target', async () => {
+  const page = loadContent({
+    docScrollHeight: 3000,
+    bodyProps: { rect: { top: 0, left: 0, width: 1000, height: 3000 } }
+  });
+  const res = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.info.targetType, 'window');
 });

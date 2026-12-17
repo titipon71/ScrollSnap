@@ -50,7 +50,9 @@
 
     const allElements = document.querySelectorAll('*');
     for (const el of allElements) {
-      if (el === document.body || el === document.documentElement) continue;
+      // ไม่ข้าม <body>: บางเว็บใช้ html{overflow:hidden} body{height:100%;overflow:auto}
+      // ทำให้ body เป็นตัวเลื่อนจริง (หน้าปกติ body เป็น overflow: visible จึงไม่ผ่านเงื่อนไขด้านล่างอยู่แล้ว)
+      if (el === document.documentElement) continue;
 
       const scrollH = el.scrollHeight;
       const clientH = el.clientHeight;
