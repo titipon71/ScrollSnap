@@ -112,6 +112,23 @@ function triggerBlobDownload(blob, fileName) {
   }, 60000);
 }
 
+const MAX_CANVAS_DIMENSION = 32700;
+// Chrome จำกัดพื้นที่ canvas ไว้ ~268M พิกเซล (16384²) เกินนี้ canvas จะว่างเปล่าและ toBlob คืน null
+// เผื่อไว้เล็กน้อยต่ำกว่าขีดจำกัดจริง
+const MAX_CANVAS_AREA = 268_000_000;
+
+/**
+ * อัตราย่อภาพ (≤ 1) ให้ canvas ไม่เกินทั้งความยาวต่อด้านและพื้นที่รวมที่เบราว์เซอร์รองรับ
+ */
+function computeOutputScale(width, height) {
+  return Math.min(
+    1,
+    MAX_CANVAS_DIMENSION / width,
+    MAX_CANVAS_DIMENSION / height,
+    Math.sqrt(MAX_CANVAS_AREA / (width * height))
+  );
+}
+
 /**
  * นำชุดเฟรมภาพมาคำนวณระยะเลื่อนจริงและต่อกันลงบน HTML5 Canvas
  */
@@ -174,12 +191,7 @@ async function stitchFrames(data) {
     }
   }
 
-  const MAX_CANVAS_DIMENSION = 32700;
-  const outputScale = Math.min(
-    1,
-    MAX_CANVAS_DIMENSION / outputWidth,
-    MAX_CANVAS_DIMENSION / totalOutputHeight
-  );
+  const outputScale = computeOutputScale(outputWidth, totalOutputHeight);
   const outputWidthPx = Math.max(1, Math.floor(outputWidth * outputScale));
   const outputHeightPx = Math.max(1, Math.floor(totalOutputHeight * outputScale));
 
@@ -766,9 +778,16 @@ downloadPdfBtn.addEventListener('click', () => {
   exportToPdf(mode);
 });
 
+// toBlob คืน null เมื่อ canvas ใหญ่เกินไปหรือหน่วยความจำไม่พอ — ต้องบอกผู้ใช้ ไม่ใช่เงียบ
+const BLOB_FAILED_MESSAGE =
+  '❌ ไม่สามารถสร้างไฟล์ภาพได้ (ภาพอาจใหญ่เกินไปหรือหน่วยความจำไม่พอ) ลองตัดภาพ (Crop) ให้เล็กลงแล้วลองใหม่';
+
 downloadPngBtn.addEventListener('click', () => {
   canvas.toBlob((blob) => {
-    if (!blob) return;
+    if (!blob) {
+      showToast(BLOB_FAILED_MESSAGE, 6000);
+      return;
+    }
     triggerBlobDownload(blob, buildFileName('png'));
     showToast('✅ บันทึกไฟล์ PNG เรียบร้อยแล้ว');
   }, 'image/png');
@@ -776,7 +795,10 @@ downloadPngBtn.addEventListener('click', () => {
 
 downloadJpgBtn.addEventListener('click', () => {
   canvas.toBlob((blob) => {
-    if (!blob) return;
+    if (!blob) {
+      showToast(BLOB_FAILED_MESSAGE, 6000);
+      return;
+    }
     triggerBlobDownload(blob, buildFileName('jpg'));
     showToast('✅ บันทึกไฟล์ JPG เรียบร้อยแล้ว');
   }, 'image/jpeg', 0.92);
@@ -784,7 +806,10 @@ downloadJpgBtn.addEventListener('click', () => {
 
 copyBtn.addEventListener('click', () => {
   canvas.toBlob(async (blob) => {
-    if (!blob) return;
+    if (!blob) {
+      showToast(BLOB_FAILED_MESSAGE, 6000);
+      return;
+    }
     try {
       await navigator.clipboard.write([
         new ClipboardItem({ 'image/png': blob })
