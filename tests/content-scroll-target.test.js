@@ -34,7 +34,7 @@ class FakeEl {
   remove() { this.removed = true; }
 }
 
-function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComputed = {}, htmlComputed = {}, bodyProps = {}, elements = [] }) {
+function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComputed = {}, htmlComputed = {}, bodyProps = {}, elements = [], raf = (fn) => setTimeout(fn, 0) }) {
   const html = new FakeEl({ tag: 'HTML', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: htmlComputed });
   const body = new FakeEl({ tag: 'BODY', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: bodyComputed, ...bodyProps });
   const head = { children: [], appendChild(el) { this.children.push(el); } };
@@ -73,13 +73,14 @@ function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComp
   };
   const context = {
     window, document, chrome, console, Math, Error, Number, Set, Map, String,
-    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    requestAnimationFrame: raf,
     setTimeout, clearTimeout
   };
   vm.runInNewContext(contentSource, context);
 
   return {
     head,
+    window,
     listeners,
     send: (msg) => new Promise((resolve) => messageListener(msg, {}, resolve))
   };
@@ -167,4 +168,45 @@ test('a normal page whose body is overflow: visible still uses the window target
   const res = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
   assert.equal(res.ok, true);
   assert.equal(res.info.targetType, 'window');
+});
+
+test('A11: PREPARE_PAGE answers only after the page has painted at the top', async () => {
+  const frames = [];
+  const page = loadContent({ docScrollHeight: 3000, raf: (fn) => frames.push(fn) });
+  page.window.scrollY = 1500;
+  let res = null;
+  const done = page.send({ type: 'PREPARE_PAGE', hideFixed: false }).then((r) => { res = r; });
+
+  // หน้าวาดช้า: เกิน 120 ms (เวลาสำรองของการเลื่อนปกติ) แล้วยังไม่มีเฟรม → ต้องยังไม่ตอบ
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(page.window.scrollY, 0);
+  assert.equal(res, null);
+
+  frames.shift()(); // เฟรมที่กำลังจะวาด
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(res, null);
+  frames.shift()(); // เฟรมถัดไป = เฟรมก่อนหน้าถูกวาดแล้ว
+  await done;
+  assert.equal(res.ok, true);
+});
+
+test('B5d: leaving the page mid-capture restores it before it enters the back/forward cache', async () => {
+  const floating = new FakeEl({ rect: { top: 700, left: 900, width: 80, height: 80 }, computed: { position: 'fixed' } });
+  const page = loadContent({ docScrollHeight: 3000, elements: [floating] });
+  page.window.scrollY = 1500;
+  const { info } = await page.send({ type: 'PREPARE_PAGE', hideFixed: true });
+  assert.equal(floating.style.getPropertyValue('visibility'), 'hidden');
+
+  // ย้ายหน้าระหว่างที่ SCROLL_TO ยังรออยู่: timer ที่ค้างจะทำงานต่อเมื่อกด Back กลับมา
+  page.send({ type: 'SCROLL_TO', targetY: 800, hideFixed: true });
+  page.listeners.get('pagehide')();
+  await new Promise((r) => setTimeout(r, 400));
+
+  assert.equal(page.head.children[0].removed, true);
+  assert.equal(floating.style.getPropertyValue('visibility'), '');
+  assert.equal(page.window.scrollY, 1500);
+  assert.equal(page.listeners.has('keydown'), false);
+  assert.equal(page.listeners.has('pagehide'), false);
+  const ping = await page.send({ type: 'PING' });
+  assert.notEqual(ping.token, info.docToken);
 });

@@ -18,3 +18,6 @@ dist/
 
 # Local code review notes
 /CODE_REVIEW.md
+
+# E2E evidence (tests/e2e)
+/tests/e2e/results/

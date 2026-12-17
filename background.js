@@ -314,7 +314,7 @@ async function captureFrameFromTargetTab(tabId, startUrl, docToken) {
  * ให้รอแท็บกลับมาแสดงแล้วลองใหม่ 1 ครั้ง แทนที่จะค้างตลอดไป
  * คืน null เมื่อผู้ใช้สั่งหยุดระหว่างรอ
  */
-async function scrollTargetTab(tabId, startUrl, payload) {
+async function scrollTargetTab(tabId, startUrl, docToken, payload) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await sendToTab(tabId, payload, CONTENT_TIMEOUT_MS);
@@ -324,6 +324,10 @@ async function scrollTargetTab(tabId, startUrl, payload) {
         const tab = await ensureTargetTabActive(tabId, startUrl);
         if (!tab) return null;
         continue;
+      }
+      // หน้าถูกแทนที่ระหว่างรอคำตอบ → แจ้งว่า "หน้าเว็บเปลี่ยนไป" แทน "ไม่ตอบสนอง"
+      if (/message (port|channel) closed/i.test(err.message)) {
+        await assertSameDocument(tabId, docToken);
       }
       throw err;
     }
@@ -469,6 +473,10 @@ function friendlyError(err) {
   if (/Tabs cannot be edited right now|user may be dragging/i.test(raw)) {
     return 'กำลังลากหรือย้ายแท็บอยู่ กรุณาลองใหม่อีกครั้ง';
   }
+  // ผู้ใช้ย้ายไปหน้าอื่นระหว่างรอคำตอบ: Chrome เก็บหน้าเดิมไว้ใน bfcache แล้วตัดช่องสื่อสาร
+  if (/back\/forward cache/i.test(raw)) {
+    return PAGE_CHANGED_MESSAGE;
+  }
   if (/CONTENT_TIMEOUT/.test(raw)) {
     return 'หน้าเว็บไม่ตอบสนอง กรุณารีเฟรชหน้าเว็บแล้วลองอีกครั้ง';
   }
@@ -518,9 +526,12 @@ async function describeCaptureError(err, tabId) {
 // ---------------------------------------------------------------------------
 const PENDING_ERROR_KEY = 'pendingError';
 
-/** กำลังแคปจริงอยู่ (ไม่นับช่วงเก็บกวาดหลังแสดง error แล้ว ซึ่งผู้ใช้อาจกลับมาที่แท็บพอดี) */
+/**
+ * กำลังแคปเฟรมอยู่จริง — ไม่นับช่วงหลังจบลูป (บันทึกเฟรม/เปิดแท็บ Preview: finishing)
+ * และช่วงเก็บกวาดหลังแสดง error แล้ว (errorShown) เพราะการสลับแท็บช่วงนั้นไม่ใช่การ "หยุดรอ"
+ */
 function captureInProgress() {
-  return currentSession.isCapturing && !currentSession.errorShown;
+  return currentSession.isCapturing && !currentSession.errorShown && !currentSession.finishing;
 }
 const ERROR_CLEAR_GRACE_MS = 1000;
 let pendingErrorCache; // undefined = ยังไม่ได้โหลดจาก storage (เช่น หลัง service worker เริ่มใหม่)
@@ -662,7 +673,8 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}, met
       frameCount: 0,
       inactiveSince: null,
       tabRemoved: false,
-      errorShown: false
+      errorShown: false,
+      finishing: false
     };
   } finally {
     // ปลดล็อกเมื่อ isCapturing = true แล้ว (ล็อกนั้นกันต่อเอง) หรือเมื่อ return ก่อนเวลา
@@ -804,7 +816,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
       }
 
       // สั่งเลื่อนหน้าจอไปยังเฟรมถัดไป (พร้อมซ่อน Sticky/Fixed ตั้งแต่เฟรมที่ 2)
-      const scrollRes = await scrollTargetTab(tab.id, tab.url, {
+      const scrollRes = await scrollTargetTab(tab.id, tab.url, docToken, {
         type: 'SCROLL_TO',
         targetY: nextTargetY,
         hideFixed: hideSticky
@@ -837,6 +849,9 @@ async function runCaptureSession(tab, options, onStarted, meta) {
       await sleep(waitTime);
     }
 
+    // จบการแคปเฟรมแล้ว: การสลับแท็บหลังจากนี้ (รวมถึงแท็บ Preview ที่เราเปิดเอง) ต้องไม่ขึ้น ⏸
+    currentSession.finishing = true;
+
     // 3. คืนค่าหน้าเว็บกลับสู่สภาพปกติทันที
     // ถ้าแท็บถูกปิด/เปลี่ยนหน้าหลังแคปครบแล้ว ห้ามทิ้งเฟรมที่ได้มา (finally จะลองคืนค่าอีกครั้งอยู่แล้ว)
     try {
@@ -861,11 +876,16 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     }
 
     await updateBadge('100%', '#10B981');
+    try {
+      // ล้าง tooltip "หยุดชั่วคราว" ที่อาจค้าง (เช่น ผู้ใช้สั่งหยุดขณะอยู่แท็บอื่น)
+      await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+    } catch (_) {}
 
     // 4. บันทึกข้อมูลเฟรมภาพลง chrome.storage.local แล้วเปิดแท็บ Preview
     await saveAndOpenPreview({ pageTitle, pageUrl, metrics, truncatedReason, frames });
     return { ok: true };
   } catch (err) {
+    currentSession.finishing = true;
     const message = await describeCaptureError(err, tab.id);
 
     // แคปล้มกลางทางหลังได้เฟรมแล้ว (แท็บถูกปิด, รอเกิน 60 วิ, หน้าเปลี่ยน, หน้าไม่ตอบ ฯลฯ):

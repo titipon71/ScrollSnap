@@ -12,6 +12,9 @@
   // ขนาดขั้นต่ำ (px) ของพื้นที่ scroll ที่มองเห็น ป้องกัน step เล็กจนต้องแคปเป็นพันเฟรม
   const MIN_VISIBLE_SIZE = 50;
 
+  // เวลาสูงสุด (ms) ต่อเฟรมที่รอหน้าเว็บวาดที่ตำแหน่งบนสุดก่อนเริ่มแคป
+  const PREPARE_PAINT_FALLBACK_MS = 1000;
+
   let captureState = {
     isCapturing: false,
     scrollTarget: null, // 'window' หรือ DOM Element
@@ -22,6 +25,8 @@
     hiddenElementSet: new Set(),
     styleElement: null,
     escListener: null,
+    pageHideListener: null,
+    docToken: null,
     anchorElement: null,
     anchorInitialDocTop: 0
   };
@@ -469,6 +474,14 @@
     };
     window.addEventListener('keydown', captureState.escListener, true);
 
+    // ผู้ใช้ย้ายไปหน้าอื่นกลางทาง: RESTORE_PAGE จะมาไม่ถึงหน้านี้แล้ว แต่เบราว์เซอร์อาจเก็บหน้าไว้ใน
+    // back/forward cache แล้วนำกลับมาเมื่อกด Back จึงต้องคืนสภาพก่อนหน้าถูกซ่อน
+    captureState.pageHideListener = () => {
+      cleanupPage();
+      captureState.docToken = null; // ถ้ากด Back กลับมาทันที PING ต้องไม่ถือว่าเป็นการแคปเดิมต่อ
+    };
+    window.addEventListener('pagehide', captureState.pageHideListener);
+
     // เลื่อนขึ้นไปบนสุด (เฟรมแรก)
     scrollToY(0);
 
@@ -515,6 +528,11 @@
       captureState.escListener = null;
     }
 
+    if (captureState.pageHideListener) {
+      window.removeEventListener('pagehide', captureState.pageHideListener);
+      captureState.pageHideListener = null;
+    }
+
     if (captureState.scrollTarget) {
       try {
         scrollToY(captureState.originalScrollTop);
@@ -530,18 +548,20 @@
    * เรียก callback หลังเฟรมถัดไป แต่ไม่พึ่ง requestAnimationFrame อย่างเดียว:
    * แท็บที่ถูกซ่อน (ผู้ใช้สลับแท็บ) Chrome จะหยุด rAF ทำให้ SCROLL_TO ไม่ตอบกลับและการแคปค้าง
    * จึงมี setTimeout สำรองเสมอ (ทำงานแม้ถูก throttle) — เรียก callback เพียงครั้งเดียว
+   * fallbackMs: เวลาสำรองขณะแท็บแสดงอยู่ (แท็บที่ซ่อนใช้ 120 ms เสมอ เพราะไม่มีเฟรมให้รอ)
    */
-  function afterNextFrame(callback) {
+  function afterNextFrame(callback, fallbackMs = 120) {
     let done = false;
     const run = () => {
       if (done) return;
       done = true;
       callback();
     };
-    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
+    const canPaint = typeof requestAnimationFrame === 'function' && !document.hidden;
+    if (canPaint) {
       requestAnimationFrame(run);
     }
-    setTimeout(run, 120);
+    setTimeout(run, canPaint ? fallbackMs : 120);
   }
 
   // รับคำสั่งจาก Background Service Worker
@@ -549,7 +569,12 @@
     if (message.type === 'PREPARE_PAGE') {
       try {
         const info = preparePage(message.hideFixed !== false);
-        sendResponse({ ok: true, info });
+        // ตอบเมื่อหน้าวาดที่ตำแหน่งบนสุดแล้วจริง (rAF สองรอบ = เฟรมแรกหลังเลื่อนถูกส่งไปแสดงแล้ว)
+        // ถ้าตอบทันที หน้าที่วาดใหม่ช้าจะถูกแคปเฟรมแรกเป็นภาพของตำแหน่งเลื่อนเดิม
+        afterNextFrame(
+          () => afterNextFrame(() => sendResponse({ ok: true, info }), PREPARE_PAINT_FALLBACK_MS),
+          PREPARE_PAINT_FALLBACK_MS
+        );
       } catch (error) {
         // คืนสภาพหน้าเว็บทันที (style ซ่อน scrollbar, Esc listener, element ที่ถูกซ่อน)
         cleanupPage();
@@ -562,6 +587,10 @@
     }
 
     if (message.type === 'SCROLL_TO') {
+      // หน้าอาจถูกคืนสภาพระหว่างรอ (ย้ายหน้าแล้วกด Back กลับมาจาก back/forward cache) ซึ่ง timer ที่ค้างอยู่
+      // จะทำงานต่อ ต้องไม่ซ่อน element หรือเลื่อนหน้าอีก
+      const token = captureState.docToken;
+      const isStale = () => captureState.docToken !== token;
       try {
         // 1. คำนวณพิกัด raw scroll เป้าหมาย (หักลบระยะ collapseOffset ที่ตรวจพบก่อนหน้า)
         const currentCollapse = getLayoutCollapseOffset();
@@ -571,6 +600,7 @@
         // 2. รอให้ Scroll Event ของเว็บไซต์ทำงานเสร็จ (เช่น สลับคลาส Navbar เป็น fixed)
         afterNextFrame(() => {
           setTimeout(() => {
+            if (isStale()) return;
             try {
               if (message.hideFixed) {
                 hideFixedAndStickyElements();
@@ -588,6 +618,7 @@
               }
 
               afterNextFrame(() => {
+                if (isStale()) return;
                 try {
                   const metrics = getMetrics();
                   sendResponse({ ok: true, metrics });

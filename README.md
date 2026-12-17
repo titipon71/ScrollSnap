@@ -75,6 +75,13 @@ node --check background.js content.js popup/popup.js preview/preview.js   # ต�
 node --test                                                               # unit tests (Node 20+ ไม่ต้องติดตั้ง dependency)
 ```
 
+ทดสอบบนเบราว์เซอร์จริงแบบอัตโนมัติ (headless, โปรไฟล์ชั่วคราว, ไม่ต้องติดตั้ง dependency; ทั้งชุดใช้เวลาราว 7 นาทีต่อเบราว์เซอร์):
+
+```bash
+node tests/e2e/run.mjs                             # Chrome และ Brave
+node tests/e2e/run.mjs --browser=chrome --only=A   # เฉพาะบางกลุ่ม
+```
+
 รายการทดสอบด้วยมือบนเบราว์เซอร์จริงอยู่ที่ [`docs/manual-test-matrix.md`](docs/manual-test-matrix.md)
 
 ---
@@ -97,6 +104,7 @@ ScrollSnap/
 ├── icons/                 # ไอคอนส่วนขยาย (16x16, 48x48, 128x128)
 ├── tests/                 # Unit tests (node --test) ไม่ต้องติดตั้ง dependency
 │   ├── background-helpers.js   # โหลด background.js ใน vm พร้อม mock chrome.* API
+│   ├── e2e/                    # ทดสอบบน Chrome/Brave จริง (run.mjs)
 │   └── *.test.js               # ทดสอบ flow การแคป, retry, pause/resume, URL ต้องห้าม, file://, badge error, การแบ่ง PDF ฯลฯ
 └── docs/
     └── manual-test-matrix.md   # รายการทดสอบด้วยมือบนเบราว์เซอร์จริง
