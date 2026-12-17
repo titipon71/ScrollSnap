@@ -577,7 +577,7 @@
               }
 
               // 3. ตรวจวัดว่าหลังเลื่อนแล้ว เนื้อหากระโดดขึ้นเพราะ Navbar ยุบตัวออกจาก Flow หรือไม่
-              // ถ้าเพิ่งเกิดการยุบตัวในจังหวะนี้ ให้ถอย scroll ลงมาชดเชยทันที ताकिรอยต่อเฟรม 1 กับ 2 ไม่แหว่ง!
+              // ถ้าเพิ่งเกิดการยุบตัวในจังหวะนี้ ให้ถอย scroll ลงมาชดเชยทันที เพื่อให้รอยต่อเฟรม 1 กับ 2 ไม่แหว่ง!
               const newCollapse = getLayoutCollapseOffset();
               if (newCollapse > 0 && newCollapse !== currentCollapse) {
                 const compensatedRawY = Math.max(1, message.targetY - newCollapse);
