@@ -135,6 +135,46 @@ function urlWithoutHash(url) {
   }
 }
 
+const PAGE_CHANGED_MESSAGE = 'หน้าเว็บเปลี่ยนไประหว่างแคป จึงหยุดแคป';
+const PING_TIMEOUT_MS = 2000;
+
+/**
+ * URL ระหว่างแคปยังเป็น "หน้าเดิม" หรือไม่
+ * - http(s): เทียบแค่ origin เพราะหลายเว็บเปลี่ยน path/query ด้วย history.pushState ระหว่างเลื่อน
+ *   (การย้ายหน้าจริงภายใน origin เดียวกันตรวจด้วย PING + docToken ใน assertSameDocument แทน)
+ * - scheme อื่น เช่น file: (origin เป็น "null" ทุกไฟล์): เทียบ URL เต็มโดยไม่นับ #hash เหมือนเดิม
+ */
+function isSameDocumentUrl(current, start) {
+  try {
+    const a = new URL(current);
+    const b = new URL(start);
+    if ((a.protocol === 'http:' || a.protocol === 'https:') && a.protocol === b.protocol) {
+      return a.origin === b.origin;
+    }
+  } catch (_) {}
+  return urlWithoutHash(current) === urlWithoutHash(start);
+}
+
+/**
+ * ตรวจว่า content script ที่เตรียมหน้าไว้ยังอยู่ (ยังเป็นเอกสารเดิม)
+ * ถ้าหน้าถูกโหลดใหม่/ย้ายหน้า content script จะหายไป → "Receiving end does not exist"
+ * timeout หรือ error อื่นไม่ถือเป็นหลักฐานว่าย้ายหน้า (หน้าอาจแค่ช้า) จึงปล่อยผ่าน
+ */
+async function assertSameDocument(tabId, expectedToken) {
+  let res;
+  try {
+    res = await sendToTab(tabId, { type: 'PING' }, PING_TIMEOUT_MS);
+  } catch (err) {
+    if (/Receiving end does not exist|Could not establish connection/i.test((err && err.message) || '')) {
+      throw new Error(PAGE_CHANGED_MESSAGE);
+    }
+    return;
+  }
+  if (res && res.ok && res.token !== expectedToken) {
+    throw new Error(PAGE_CHANGED_MESSAGE);
+  }
+}
+
 /** error ชั่วคราวระหว่างผู้ใช้ลากแท็บ/สร้างหน้าต่างใหม่ — ถือว่า "ยังไม่พร้อม" ไม่ใช่ error ร้ายแรง */
 function isTransientTabError(err) {
   return /Tabs cannot be edited right now|user may be dragging|No window with id/i.test((err && err.message) || '');
@@ -210,8 +250,8 @@ async function ensureTargetTabActive(tabId, startUrl) {
   while (!currentSession.stopRequested) {
     const { tab, visible } = await getTargetTabState(tabId);
 
-    if (tab && urlWithoutHash(tab.url) !== urlWithoutHash(startUrl)) {
-      throw new Error('หน้าเว็บเปลี่ยนไประหว่างแคป จึงหยุดแคป');
+    if (tab && !isSameDocumentUrl(tab.url, startUrl)) {
+      throw new Error(PAGE_CHANGED_MESSAGE);
     }
 
     if (visible) {
@@ -240,7 +280,7 @@ async function ensureTargetTabActive(tabId, startUrl) {
  *   ที่แคปไม่ได้) ให้ถือเป็นการหยุดรอ ไม่ใช่ error ร้ายแรง
  * คืน null เมื่อผู้ใช้สั่งหยุด
  */
-async function captureFrameFromTargetTab(tabId, startUrl) {
+async function captureFrameFromTargetTab(tabId, startUrl, docToken) {
   while (!currentSession.stopRequested) {
     const tab = await ensureTargetTabActive(tabId, startUrl);
     if (!tab) return null;
@@ -259,6 +299,8 @@ async function captureFrameFromTargetTab(tabId, startUrl) {
 
     const after = await getTargetTabState(tabId);
     if (after.visible && after.tab && after.tab.windowId === tab.windowId) {
+      // ภาพนี้ต้องมาจากเอกสารเดิม (ไม่ใช่หน้าใหม่ใน origin เดียวกันที่โหลดมาแทน) มิฉะนั้นทิ้งเฟรมนี้
+      await assertSameDocument(tabId, docToken);
       return dataUrl;
     }
     // สลับแท็บ/ย้ายหน้าต่างระหว่างแคป → ทิ้งเฟรมนี้ แล้วหยุดรอ
@@ -626,6 +668,33 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}, met
 }
 
 /**
+ * บันทึกเฟรมลง chrome.storage.local แล้วเปิดแท็บ Preview (ใช้ทั้งตอนแคปครบและตอนล้มกลางทาง)
+ */
+async function saveAndOpenPreview({ pageTitle, pageUrl, metrics, truncatedReason, frames }) {
+  await chrome.storage.local.set({
+    latestCaptureData: {
+      createdAt: Date.now(),
+      pageTitle,
+      pageUrl,
+      targetType: metrics.targetType,
+      viewportWidth: metrics.viewportWidth,
+      viewportHeight: metrics.viewportHeight,
+      dpr: metrics.dpr,
+      truncatedReason,
+      frames
+    }
+  });
+
+  await chrome.tabs.create({
+    url: chrome.runtime.getURL('preview/preview.html')
+  });
+
+  setTimeout(async () => {
+    if (!currentSession.isCapturing && !(await loadPendingError())) updateBadge('');
+  }, 1500);
+}
+
+/**
  * ลูปแคปจริง เรียกหลัง startFullPageCapture ตั้ง currentSession แล้วเท่านั้น
  */
 async function runCaptureSession(tab, options, onStarted, meta) {
@@ -634,6 +703,11 @@ async function runCaptureSession(tab, options, onStarted, meta) {
 
   let startupResponseSent = false;
   let pagePrepared = false;
+  // อยู่นอก try เพื่อให้ catch ใช้เฟรมที่แคปได้แล้วเปิด Preview ได้เมื่อแคปล้มกลางทาง
+  const frames = [];
+  let metrics = null;
+  let pageTitle = '';
+  let pageUrl = '';
   try {
     await updateBadge('0%', '#4F46E5');
 
@@ -653,10 +727,10 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     onStarted({ ok: true, started: true });
     startupResponseSent = true;
 
-    let metrics = prepRes.info;
-    const pageTitle = metrics.pageTitle;
-    const pageUrl = metrics.pageUrl;
-    const frames = [];
+    metrics = prepRes.info;
+    pageTitle = metrics.pageTitle;
+    pageUrl = metrics.pageUrl;
+    const docToken = metrics.docToken;
     let truncatedReason = null;
 
     if (metrics.stepHeight < MIN_STEP_HEIGHT) {
@@ -673,7 +747,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
       const frameStartTime = Date.now();
 
       // แคปภาพหน้าจอปัจจุบัน (รอ/ตรวจว่าแท็บเป้าหมายยังแสดงอยู่ก่อนทุกเฟรม)
-      const dataUrl = await captureFrameFromTargetTab(tab.id, tab.url);
+      const dataUrl = await captureFrameFromTargetTab(tab.id, tab.url, docToken);
       if (dataUrl === null) break; // ผู้ใช้สั่งหยุดระหว่างรอ
 
       // คำนวณว่าเฟรมนี้เป็นเฟรมแรก หรือเลื่อนต่อมาเท่าไหร่
@@ -775,30 +849,33 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     await updateBadge('100%', '#10B981');
 
     // 4. บันทึกข้อมูลเฟรมภาพลง chrome.storage.local แล้วเปิดแท็บ Preview
-    await chrome.storage.local.set({
-      latestCaptureData: {
-        createdAt: Date.now(),
-        pageTitle,
-        pageUrl,
-        targetType: metrics.targetType,
-        viewportWidth: metrics.viewportWidth,
-        viewportHeight: metrics.viewportHeight,
-        dpr: metrics.dpr,
-        truncatedReason,
-        frames
-      }
-    });
-
-    await chrome.tabs.create({
-      url: chrome.runtime.getURL('preview/preview.html')
-    });
-
-    setTimeout(async () => {
-      if (!currentSession.isCapturing && !(await loadPendingError())) updateBadge('');
-    }, 1500);
+    await saveAndOpenPreview({ pageTitle, pageUrl, metrics, truncatedReason, frames });
     return { ok: true };
   } catch (err) {
     const message = await describeCaptureError(err, tab.id);
+
+    // แคปล้มกลางทางหลังได้เฟรมแล้ว (แท็บถูกปิด, รอเกิน 60 วิ, หน้าเปลี่ยน, หน้าไม่ตอบ ฯลฯ):
+    // เปิด Preview ด้วยส่วนที่แคปได้ และแสดงสาเหตุในหน้า Preview แทน badge "!"
+    if (frames.length > 0) {
+      try {
+        // ล้าง badge ⏸ / tooltip "หยุดชั่วคราว" ที่อาจค้างจากช่วงรอแท็บ
+        await updateBadge('');
+        try {
+          await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+        } catch (_) {}
+        await saveAndOpenPreview({
+          pageTitle,
+          pageUrl,
+          metrics,
+          truncatedReason: `${message} — บันทึกเท่าที่แคปได้ (${frames.length} เฟรม)`,
+          frames
+        });
+        return { ok: true, partial: true, error: message };
+      } catch (saveError) {
+        console.error('ไม่สามารถบันทึกเฟรมที่แคปได้บางส่วน', saveError);
+      }
+    }
+
     let shownInPopup = false;
     if (!startupResponseSent) {
       onStarted({ ok: false, error: message });

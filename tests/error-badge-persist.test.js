@@ -193,18 +193,17 @@ test('a mid-capture error (B2 timeout) is stored against the capture tab and win
 });
 
 test('closing the capture tab stores a tabClosed error', async () => {
-  let closed = false;
-  const flow = loadCaptureFlow({
-    info: { stepHeight: 800, totalHeight: 4000 },
-    script: { SCROLL_TO: () => { closed = true; throw new Error('message channel closed'); } }
-  });
+  // ปิดแท็บก่อนได้เฟรมแรก → ไม่มีอะไรให้เปิด Preview จึงยังแจ้ง error ผ่าน badge
+  // (ถ้าปิดหลังได้เฟรมแล้ว จะเปิด Preview แบบบางส่วนแทน — ดู tab-closed.test.js)
+  const flow = loadCaptureFlow({ info: { stepHeight: 800, totalHeight: 4000 } });
   flow.chrome.tabs.get = async () => {
-    if (closed) throw new Error('No tab with id: 1.');
-    return { id: 1, windowId: 1, active: true, url: 'https://example.com/' };
+    throw new Error('No tab with id: 1.');
   };
   const result = await flow.run();
+  assert.equal(result.ok, false);
   assert.equal(result.error, 'แท็บที่กำลังแคปถูกปิด');
   assert.equal(flow.sessionStore.pendingError.tabClosed, true);
+  assert.equal(flow.calls.created.length, 0);
 });
 
 test('popup-started capture: a startup error is shown in the popup, not as a lingering badge', async () => {

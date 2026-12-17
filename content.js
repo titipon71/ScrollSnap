@@ -486,11 +486,15 @@
       hideBottomFloatingWidgetsOnFirstFrame();
     }
 
+    // token ของการเตรียมหน้าครั้งนี้: background ใช้ PING ตรวจว่ายังเป็นเอกสารเดิมระหว่างแคป
+    captureState.docToken = Math.random().toString(36).slice(2);
+
     return {
       ...getMetrics(),
       // ว่างได้ หน้า Preview จะใช้ชื่อสำรอง 'scrollsnap' / 'ScrollSnap' เอง
       pageTitle: document.title || '',
-      pageUrl: window.location.href
+      pageUrl: window.location.href,
+      docToken: captureState.docToken
     };
   }
 
@@ -609,6 +613,11 @@
         });
       }
       return true;
+    }
+
+    if (message.type === 'PING') {
+      sendResponse({ ok: true, token: captureState.docToken });
+      return false;
     }
 
     if (message.type === 'RESTORE_PAGE') {

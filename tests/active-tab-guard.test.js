@@ -269,3 +269,87 @@ test('B2: SCROLL_TO that never answers (hidden tab) times out, waits for the tab
   assert.equal(scrollCalls, 2);
   assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 2);
 });
+
+/* ---------- ข้อ 4: pushState ใน origin เดิมไม่หยุดแคป, ย้ายหน้าจริงเก็บเฟรมที่ได้ ---------- */
+const PAGE_CHANGED = /หน้าเว็บเปลี่ยนไประหว่างแคป/;
+
+/** หน้า 2400px เลื่อนทีละ 800px → ต้องการ 3 เฟรม; ping(n) คืนผลของ PING ครั้งที่ n (เริ่ม 1) */
+function threeFrameFlow(states, ping) {
+  let pings = 0;
+  return flowWith(states, {
+    info: { stepHeight: 800, totalHeight: 2400, docToken: 'tok-1' },
+    script: {
+      SCROLL_TO(msg, state, info) {
+        state.scrollTop = Math.min(msg.targetY, 1600);
+        return { ok: true, metrics: { ...info, scrollTop: state.scrollTop } };
+      },
+      PING() {
+        pings += 1;
+        return ping ? ping(pings) : { ok: true, token: 'tok-1' };
+      }
+    }
+  });
+}
+
+test('a same-origin URL change from history.pushState (path + query) does not stop the capture', async () => {
+  const flow = threeFrameFlow([
+    { active: true, url: URL_A },
+    { active: true, url: 'https://example.com/article-2?page=2' }
+  ]);
+  const result = await flow.run();
+  assert.equal(result.ok, true);
+  assert.equal(result.partial, undefined);
+  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 3);
+});
+
+test('file:// pages still treat a different file path as a page change', async () => {
+  const flow = flowWith([{ active: true, url: 'file:///C:/docs/b.html' }], { tab: { url: 'file:///C:/docs/a.html' } });
+  const result = await flow.run();
+  assert.equal(result.ok, false);
+  assert.match(result.error, PAGE_CHANGED);
+});
+
+test('a real navigation (content script gone) after frame 1 keeps frame 1 and drops the new-page frame', async () => {
+  const flow = threeFrameFlow([{ active: true }], (n) => {
+    if (n >= 2) throw new Error('Could not establish connection. Receiving end does not exist.');
+    return { ok: true, token: 'tok-1' };
+  });
+  const result = await flow.run();
+  assert.equal(result.ok, true);
+  assert.equal(result.partial, true);
+  assert.match(result.error, PAGE_CHANGED);
+  const saved = flow.calls.stored[0].latestCaptureData;
+  assert.equal(saved.frames.length, 1);
+  assert.match(saved.frames[0].dataUrl, /F1$/);
+  assert.match(saved.truncatedReason, /บันทึกเท่าที่แคปได้ \(1 เฟรม\)/);
+  assert.notEqual(flow.log.badgeText.at(-1), '!');
+});
+
+test('a PING answered by a different document token is treated as a page change', async () => {
+  const flow = threeFrameFlow([{ active: true }], (n) => ({ ok: true, token: n >= 2 ? 'tok-other' : 'tok-1' }));
+  const result = await flow.run();
+  assert.equal(result.partial, true);
+  assert.match(result.error, PAGE_CHANGED);
+});
+
+test('a PING that fails for another reason (e.g. port closed) is not proof of navigation', async () => {
+  const flow = threeFrameFlow([{ active: true }], () => {
+    throw new Error('The message port closed before a response was received.');
+  });
+  const result = await flow.run();
+  assert.equal(result.ok, true);
+  assert.equal(result.partial, undefined);
+  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 3);
+});
+
+test('the 60-second pause timeout after frame 1 opens the preview with that frame', async () => {
+  // เฟรมแรกแคปได้ จากนั้นแท็บไม่แสดงอีกเลย
+  const flow = threeFrameFlow([{ active: true }, { active: true }, { active: true }, { active: false }]);
+  const result = await flow.run();
+  assert.equal(result.partial, true);
+  assert.match(result.error, /เกิน 60 วินาที/);
+  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
+  assert.equal(flow.calls.created.length, 1);
+  // tooltip "หยุดชั่วคราว" ถูกคืนค่าเป็นชื่อปกติ
+  assert.doesNotMatch(flow.log.titles.at(-1), /หยุดชั่วคราว/);
+});

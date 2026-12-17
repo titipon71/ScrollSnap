@@ -20,7 +20,7 @@ test('N7: refuses a scroll area smaller than 50px at startup', async () => {
   assert.equal(flow.calls.captures, 0);
 });
 
-test('N7: stops with an error if the visible step shrinks below 50px mid-capture', async () => {
+test('N7: stops if the visible step shrinks below 50px mid-capture, keeping the frames already captured', async () => {
   const flow = loadCaptureFlow({
     info: { stepHeight: 800, totalHeight: 5000 },
     script: {
@@ -30,8 +30,10 @@ test('N7: stops with an error if the visible step shrinks below 50px mid-capture
     }
   });
   const result = await flow.run();
-  assert.equal(result.ok, false);
+  assert.equal(result.partial, true);
   assert.match(result.error, /เล็กเกินไป/);
+  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
+  assert.match(flow.calls.stored[0].latestCaptureData.truncatedReason, /เล็กเกินไป/);
 });
 
 test('frame cap: stops at 300 frames, keeps them and records truncatedReason', async () => {
