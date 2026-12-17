@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sleep, until } from '../lib/browser.mjs';
-import { assertSeamless, readStrip } from '../lib/scrollsnap.mjs';
+import { assertRestored, assertSeamless, readStrip } from '../lib/scrollsnap.mjs';
 
 /** สำเนาส่วนขยายที่เอาตัวหน่วงระหว่างเฟรมออก (ไม่แตะไฟล์จริง) */
 function withoutThrottle(src, workDir) {
@@ -87,6 +87,73 @@ async function exportPdf(ctx, pv, mode) {
   return { ...f, ...pdf };
 }
 
+const SCROLL_Y = 900;
+
+async function openScrolled({ browser, server }) {
+  const page = await browser.open(server.url('/strip?h=9000&chrome=1&title=target'));
+  await page.eval((y) => window.scrollTo(0, y), SCROLL_Y);
+  return page;
+}
+
+/** หน้าเว็บต้องคืนสภาพเองภายใน 2 วิ โดยไม่มี background ช่วย */
+async function waitRestored(ctx, page, since) {
+  await until(() => page.eval('!document.getElementById("__scrollsnap_hide_scrollbars__")'), {
+    timeout: 2000,
+    what: 'หน้าเว็บคืนสภาพเอง'
+  });
+  ctx.note(`หน้าเว็บคืนสภาพใน ${Date.now() - since} ms`);
+  await sleep(1000); // timer ของ SCROLL_TO ที่ค้างอยู่ต้องไม่กลับมาซ่อนอะไรอีก
+  await assertRestored(page, SCROLL_Y);
+}
+
+/** แคปใหม่บนหน้าเดิมต้องได้ภาพครบ */
+async function recapture({ browser, snap }, page) {
+  await browser.activate(page);
+  await snap.start(page);
+  const pv = await snap.preview();
+  assert.equal(pv.toast, '');
+  assertSeamless(await readStrip(pv), 9000);
+  await assertRestored(page, SCROLL_Y);
+}
+
+const workerStopCase = (id, title, before) => ({
+  id,
+  title,
+  async run(ctx) {
+    const { snap, browser, server } = ctx;
+    const other = await browser.open(server.url('/strip?h=3000&tag=60&title=other'));
+    const page = await openScrolled(ctx);
+    await snap.start(page);
+    await snap.waitFrames(4);
+    await before(ctx, other);
+
+    await snap.sw.eval('globalThis.__stopped = true'); // DevTools ใช้ targetId เดิมกับ worker ตัวใหม่ จึงแยกด้วยค่านี้
+    const stopped = Date.now();
+    await browser.send('Target.closeTarget', { targetId: snap.sw.targetId });
+    await waitRestored(ctx, page, stopped);
+    snap.sw = await until(
+      async () => {
+        const s = await snap.attachWorker().catch(() => null);
+        return (await s?.eval('!globalThis.__stopped').catch(() => false)) && s;
+      },
+      { what: 'service worker ตัวใหม่' }
+    );
+    const b = await snap.waitBadge((x) => x.text === '!', { timeout: 3000 });
+    ctx.note(`badge "!" tooltip: ${b.title.split('\n')[1]}`);
+    assert.match(b.title, /ส่วนขยายหยุดทำงาน/);
+    assert.equal(await snap.previewCount(), 0);
+
+    await browser.activate(page);
+    if ((await snap.badge()).text === '!') {
+      const popup = await snap.openPopup(page);
+      assert.match((await snap.popupState(popup)).error, /ส่วนขยายหยุดทำงาน/);
+      await popup.eval(() => window.close()).catch(() => {});
+    }
+    await snap.waitBadge((x) => x.text === '', { timeout: 3000 });
+    await recapture(ctx, page);
+  }
+});
+
 export default [
   {
     id: 'D1',
@@ -114,28 +181,28 @@ export default [
       assertSeamless(await readStrip(pv), 12000);
     }
   },
+  workerStopCase('F1a', 'service worker ถูกหยุดตอนกำลังเลื่อน', async () => {}),
+  workerStopCase('F1b', 'service worker ถูกหยุดตอนรอ (⏸)', async ({ browser, snap }, other) => {
+    await browser.activate(other);
+    await snap.waitBadge((b) => b.text === '⏸');
+    await sleep(1000);
+  }),
   {
-    id: 'F1',
-    title: 'service worker ถูกหยุดกลางทาง (บันทึกพฤติกรรม)',
+    id: 'F2',
+    title: 'ส่วนขยายถูก reload กลางแคป',
     async run(ctx) {
-      ctx.record();
       const { snap, browser } = ctx;
-      const page = await browser.open(ctx.server.url('/strip?h=15000&chrome=1'));
+      const ext = await browser.open('chrome://extensions/');
+      // ไม่เปิด Developer mode ส่วนขยาย unpacked จะถูกปิดหลัง reload
+      await ext.eval(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+      const page = await openScrolled(ctx);
       await snap.start(page);
       await snap.waitFrames(4);
-      const workerTarget = snap.sw.targetId;
-      await browser.send('Target.closeTarget', { targetId: workerTarget });
-      await sleep(5000);
-      assert.ok(!(await browser.targets()).some((t) => t.targetId === workerTarget), 'หยุด service worker ไม่สำเร็จ');
-      const state = await page.eval(() => ({
-        scrollbarHidden: Boolean(document.getElementById('__scrollsnap_hide_scrollbars__')),
-        headerHidden: getComputedStyle(document.getElementById('header')).visibility === 'hidden',
-        y: Math.round(scrollY)
-      }));
-      ctx.note(`หน้าเว็บ 5 วิหลัง SW หยุด: ซ่อน scrollbar=${state.scrollbarHidden}, ซ่อน header=${state.headerHidden}, scrollY=${state.y}, Preview=${await snap.previewCount()} แท็บ`);
-      await snap.openPopup(page);
+      const stopped = Date.now();
+      await ext.eval((id) => chrome.developerPrivate.reload(id, { failQuietly: true }), snap.id);
+      await waitRestored(ctx, page, stopped);
       snap.sw = await snap.attachWorker();
-      ctx.note(`คลิกไอคอนอีกครั้ง: badge="${(await snap.badge()).text}"`);
+      await recapture(ctx, page);
     }
   },
   {

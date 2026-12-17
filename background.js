@@ -538,6 +538,8 @@ let pendingErrorCache; // undefined = ยังไม่ได้โหลดจ
 
 async function loadPendingError() {
   if (pendingErrorCache !== undefined) return pendingErrorCache;
+  await recovery; // อาจตั้ง error ของการแคปที่ถูกขัดจังหวะ (service worker เพิ่งเริ่มใหม่)
+  if (pendingErrorCache !== undefined) return pendingErrorCache;
   try {
     const stored = await chrome.storage.session?.get(PENDING_ERROR_KEY);
     pendingErrorCache = (stored && stored[PENDING_ERROR_KEY]) || null;
@@ -615,6 +617,39 @@ async function isPendingErrorSeen(pending, { tabId = null, windowId = null }) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// การแคปที่ถูกขัดจังหวะเพราะ service worker หยุดกลางทาง
+//
+// currentSession และเฟรมอยู่ในหน่วยความจำ จึงหายไปพร้อม service worker ส่วนหน้าเว็บคืนสภาพเองเมื่อ port หลุด
+// (content.js: watchBackground) เหลือแค่ badge ที่ค้างอยู่ที่ % เดิม จึงจดไว้ใน chrome.storage.session ว่ากำลังแคป
+// service worker ตัวถัดไปที่เจอบันทึกนี้ตอนเริ่มทำงาน = ตัวก่อนหยุดไปก่อนแคปจบ
+// ---------------------------------------------------------------------------
+const ACTIVE_CAPTURE_KEY = 'activeCapture';
+const INTERRUPTED_MESSAGE = 'การแคปหยุดกลางทางเพราะส่วนขยายหยุดทำงาน กรุณาแคปใหม่อีกครั้ง';
+let recovery = Promise.resolve();
+
+async function saveActiveCapture(value) {
+  try {
+    if (value) {
+      await chrome.storage.session?.set({ [ACTIVE_CAPTURE_KEY]: value });
+    } else {
+      await chrome.storage.session?.remove(ACTIVE_CAPTURE_KEY);
+    }
+  } catch (_) {}
+}
+
+/** เรียกครั้งเดียวตอน service worker เริ่มทำงาน (ท้ายไฟล์) */
+async function recoverInterruptedCapture() {
+  let interrupted;
+  try {
+    const stored = await chrome.storage.session?.get(ACTIVE_CAPTURE_KEY);
+    interrupted = stored && stored[ACTIVE_CAPTURE_KEY];
+  } catch (_) {}
+  if (!interrupted) return;
+  await saveActiveCapture(null);
+  await showErrorFeedback(INTERRUPTED_MESSAGE, interrupted);
+}
+
 async function maybeClearPendingError(event) {
   const pending = await loadPendingError();
   if (!pending || captureInProgress()) return false;
@@ -681,6 +716,7 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}, met
     startInFlight = false;
   }
 
+  await saveActiveCapture({ tabId: tab.id, windowId: tab.windowId, tabTitle: tab.title });
   return runCaptureSession(tab, options, onStarted, meta);
 }
 
@@ -938,6 +974,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
         console.error('ไม่สามารถคืนค่าสภาพหน้าเว็บหลังแคปได้', restoreError);
       }
     }
+    await saveActiveCapture(null); // ก่อนปลด isCapturing เพื่อไม่ให้ไปลบบันทึกของการแคปครั้งถัดไป
     currentSession.isCapturing = false;
   }
 }
@@ -945,7 +982,18 @@ async function runCaptureSession(tab, options, onStarted, meta) {
 // popup เปิด port ชื่อ 'popup' ค้างไว้ตลอดอายุของมัน: นับจำนวนที่เปิดอยู่เพื่อรู้ว่า
 // error ตอนเริ่มแคปจาก popup จะมีคนเห็นใน popup จริงหรือไม่ (ผู้ใช้อาจคลิกหน้าเว็บจน popup ปิดไปแล้ว)
 let openPopupPorts = 0;
+// port ของหน้าที่กำลังแคป (content.js: watchBackground) ต้องมีตัวแปรถือไว้ มิฉะนั้นอาจถูก garbage collect
+// แล้วหน้าเว็บเข้าใจผิดว่า service worker หยุด
+const capturePorts = new Set();
 chrome.runtime.onConnect?.addListener((port) => {
+  if (port && port.name === 'capture') {
+    capturePorts.add(port);
+    port.onDisconnect?.addListener(() => {
+      void chrome.runtime.lastError;
+      capturePorts.delete(port);
+    });
+    return;
+  }
   if (!port || port.name !== 'popup') return;
   openPopupPorts += 1;
   port.onDisconnect?.addListener(() => {
@@ -1032,3 +1080,6 @@ chrome.commands.onCommand.addListener((command) => {
     return handleStartShortcut();
   }
 });
+
+// ต้องอยู่ท้ายไฟล์: ใช้ค่าคงที่และฟังก์ชันที่ประกาศไว้ด้านบนทั้งหมด
+recovery = recoverInterruptedCapture();

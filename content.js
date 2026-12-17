@@ -26,6 +26,7 @@
     styleElement: null,
     escListener: null,
     pageHideListener: null,
+    port: null,
     docToken: null,
     anchorElement: null,
     anchorInitialDocTop: 0
@@ -432,6 +433,38 @@
   }
 
   /**
+   * เลิกการแคปโดยไม่มีคำสั่งจาก background (ย้ายหน้า หรือ background หยุดทำงาน): คืนสภาพหน้า
+   * และล้าง token เพื่อให้ PING และ SCROLL_TO ที่ค้างอยู่ไม่ถือว่าเป็นการแคปเดิมต่อ
+   */
+  function abandonCapture() {
+    cleanupPage();
+    captureState.docToken = null;
+  }
+
+  /**
+   * เปิด port ค้างไว้ตลอดการแคป: ถ้า service worker หยุดกลางทาง (crash, ถูกสั่งหยุด, ส่วนขยายถูก reload)
+   * Chrome จะตัด port ให้ จึงคืนสภาพหน้าได้เองโดยไม่ต้องรอ RESTORE_PAGE ที่จะไม่มีวันมาถึง
+   */
+  function watchBackground() {
+    let port;
+    try {
+      port = chrome.runtime.connect({ name: 'capture' });
+    } catch (_) {
+      return; // แคปต่อได้ตามปกติ แค่ไม่มีตัวเฝ้า
+    }
+    captureState.port = port;
+    port.onDisconnect.addListener(() => {
+      void chrome.runtime?.lastError;
+      if (captureState.port !== port) return; // port ของการแคปครั้งก่อน
+      abandonCapture();
+      try {
+        // ปลุก service worker ตัวใหม่ให้มาแก้ badge ที่ค้าง (หลัง reload ส่วนขยาย context เดิมใช้ไม่ได้แล้ว)
+        chrome.runtime.sendMessage({ type: 'CAPTURE_INTERRUPTED' })?.catch?.(() => {});
+      } catch (_) {}
+    });
+  }
+
+  /**
    * เตรียมหน้าเว็บก่อนเริ่มแคป
    */
   function preparePage(hideSticky = true) {
@@ -476,11 +509,9 @@
 
     // ผู้ใช้ย้ายไปหน้าอื่นกลางทาง: RESTORE_PAGE จะมาไม่ถึงหน้านี้แล้ว แต่เบราว์เซอร์อาจเก็บหน้าไว้ใน
     // back/forward cache แล้วนำกลับมาเมื่อกด Back จึงต้องคืนสภาพก่อนหน้าถูกซ่อน
-    captureState.pageHideListener = () => {
-      cleanupPage();
-      captureState.docToken = null; // ถ้ากด Back กลับมาทันที PING ต้องไม่ถือว่าเป็นการแคปเดิมต่อ
-    };
+    captureState.pageHideListener = abandonCapture;
     window.addEventListener('pagehide', captureState.pageHideListener);
+    watchBackground();
 
     // เลื่อนขึ้นไปบนสุด (เฟรมแรก)
     scrollToY(0);
@@ -531,6 +562,14 @@
     if (captureState.pageHideListener) {
       window.removeEventListener('pagehide', captureState.pageHideListener);
       captureState.pageHideListener = null;
+    }
+
+    if (captureState.port) {
+      const port = captureState.port;
+      captureState.port = null; // ล้างก่อน: การปิดเองต้องไม่ถูกตีว่า background หยุด
+      try {
+        port.disconnect();
+      } catch (_) {}
     }
 
     if (captureState.scrollTarget) {

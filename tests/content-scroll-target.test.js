@@ -65,10 +65,18 @@ function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComp
     contains: (el) => all.includes(el),
     createElement: (tag) => new FakeEl({ tag: tag.toUpperCase() })
   };
+  const ports = [];
+  const sent = [];
   const chrome = {
     runtime: {
       onMessage: { addListener: (l) => { messageListener = l; } },
-      sendMessage: () => Promise.resolve()
+      sendMessage: (m) => { sent.push(m.type); return Promise.resolve(); },
+      connect: ({ name }) => {
+        const port = { name, closed: false, disconnect() { this.closed = true; } };
+        port.onDisconnect = { addListener: (l) => { port.drop = l; } }; // drop() = background หยุดทำงาน
+        ports.push(port);
+        return port;
+      }
     }
   };
   const context = {
@@ -82,6 +90,8 @@ function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComp
     head,
     window,
     listeners,
+    ports,
+    sent,
     send: (msg) => new Promise((resolve) => messageListener(msg, {}, resolve))
   };
 }
@@ -209,4 +219,35 @@ test('B5d: leaving the page mid-capture restores it before it enters the back/fo
   assert.equal(page.listeners.has('pagehide'), false);
   const ping = await page.send({ type: 'PING' });
   assert.notEqual(ping.token, info.docToken);
+});
+
+test('F1: the page restores itself and wakes the background when the service worker stops mid-capture', async () => {
+  const floating = new FakeEl({ rect: { top: 700, left: 900, width: 80, height: 80 }, computed: { position: 'fixed' } });
+  const page = loadContent({ docScrollHeight: 3000, elements: [floating] });
+  page.window.scrollY = 1500;
+  await page.send({ type: 'PREPARE_PAGE', hideFixed: true });
+  page.send({ type: 'SCROLL_TO', targetY: 800, hideFixed: true }); // ค้างอยู่ตอน service worker หยุด
+
+  page.ports[0].drop();
+  await new Promise((r) => setTimeout(r, 400));
+
+  assert.equal(page.head.children[0].removed, true);
+  assert.equal(floating.style.getPropertyValue('visibility'), '');
+  assert.equal(page.window.scrollY, 1500);
+  assert.equal(page.listeners.has('keydown'), false);
+  assert.deepEqual(page.sent, ['CAPTURE_INTERRUPTED']);
+});
+
+test('F1: a finished capture closes its port, and a late disconnect of an old port does not stop a new capture', async () => {
+  const page = loadContent({ docScrollHeight: 3000 });
+  await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  await page.send({ type: 'RESTORE_PAGE' });
+  assert.equal(page.ports[0].closed, true);
+
+  const { info } = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  page.ports[0].drop();
+
+  assert.equal(page.ports[1].closed, false);
+  assert.equal((await page.send({ type: 'PING' })).token, info.docToken);
+  assert.deepEqual(page.sent, []);
 });
