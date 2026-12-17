@@ -209,6 +209,7 @@ test('closing the capture tab stores a tabClosed error', async () => {
 
 test('popup-started capture: a startup error is shown in the popup, not as a lingering badge', async () => {
   const flow = loadCaptureFlow({ script: { PREPARE_PAGE: () => ({ ok: false, error: 'เตรียมหน้าไม่ได้' }) } });
+  flow.connectPopup(); // popup ยังเปิดอยู่ตลอดช่วงเริ่ม
   flow.context.__tab = flow.tab;
   const responses = [];
   flow.context.__cb = (r) => responses.push(r);
@@ -217,6 +218,24 @@ test('popup-started capture: a startup error is shown in the popup, not as a lin
   assert.equal(responses[0].error, 'เตรียมหน้าไม่ได้');
   assert.equal(flow.sessionStore.pendingError, undefined);
   assert.notEqual(flow.log.badgeText.at(-1), '!');
+});
+
+test('popup-started capture: if the popup closed during startup, the startup error falls back to the badge', async () => {
+  const flow = loadCaptureFlow({ script: { PREPARE_PAGE: () => ({ ok: false, error: 'เตรียมหน้าไม่ได้' }) } });
+  const closePopup = flow.connectPopup();
+  closePopup(); // ผู้ใช้คลิกหน้าเว็บระหว่าง "กำลังเริ่ม…" จน popup ปิด
+  flow.context.__tab = flow.tab;
+  const result = await vm.runInContext('startFullPageCapture(__tab, {}, () => {}, { popup: true })', flow.context);
+  assert.equal(result.ok, false);
+  assert.equal(flow.sessionStore.pendingError.message, 'เตรียมหน้าไม่ได้');
+  assert.equal(flow.log.badgeText.at(-1), '!');
+});
+
+test('popup-started capture with no popup port at all (popup never connected) also uses the badge', async () => {
+  const flow = loadCaptureFlow({ script: { PREPARE_PAGE: () => ({ ok: false, error: 'เตรียมหน้าไม่ได้' }) } });
+  flow.context.__tab = flow.tab;
+  await vm.runInContext('startFullPageCapture(__tab, {}, () => {}, { popup: true })', flow.context);
+  assert.equal(flow.log.badgeText.at(-1), '!');
 });
 
 test('popup shows a pending error from GET_STATUS when opened', () => {

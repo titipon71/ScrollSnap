@@ -803,7 +803,8 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     if (!startupResponseSent) {
       onStarted({ ok: false, error: message });
       startupResponseSent = true;
-      shownInPopup = Boolean(meta.popup);
+      // แสดงใน popup ได้ก็ต่อเมื่อ popup ยังเปิดอยู่จริง มิฉะนั้นใช้ badge "!" เหมือนคีย์ลัด
+      shownInPopup = Boolean(meta.popup) && openPopupPorts > 0;
     }
 
     if (!shownInPopup) {
@@ -829,6 +830,17 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     currentSession.isCapturing = false;
   }
 }
+
+// popup เปิด port ชื่อ 'popup' ค้างไว้ตลอดอายุของมัน: นับจำนวนที่เปิดอยู่เพื่อรู้ว่า
+// error ตอนเริ่มแคปจาก popup จะมีคนเห็นใน popup จริงหรือไม่ (ผู้ใช้อาจคลิกหน้าเว็บจน popup ปิดไปแล้ว)
+let openPopupPorts = 0;
+chrome.runtime.onConnect?.addListener((port) => {
+  if (!port || port.name !== 'popup') return;
+  openPopupPorts += 1;
+  port.onDisconnect?.addListener(() => {
+    openPopupPorts = Math.max(0, openPopupPorts - 1);
+  });
+});
 
 // รับข้อความจาก Popup และ Content Script
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

@@ -46,6 +46,7 @@ function loadBackground(overrides = {}) {
   ensureEvent('tabs', 'onActivated');
   ensureEvent('tabs', 'onRemoved');
   ensureEvent('windows', 'onFocusChanged');
+  ensureEvent('runtime', 'onConnect');
   // chrome.storage.session (จำลอง) — ส่ง sessionStore เดิมเข้า loadBackground ครั้งใหม่เพื่อจำลอง service worker เริ่มใหม่
   const sessionStore = overrides.__sessionStore || {};
   delete chrome.__sessionStore;
@@ -67,8 +68,15 @@ function loadBackground(overrides = {}) {
   };
   vm.runInNewContext(backgroundSource, context);
 
+  // จำลอง popup ที่เปิดอยู่ (port 'popup') คืนฟังก์ชันปิด popup
+  const connectPopup = () => {
+    let onDisconnect;
+    events['runtime.onConnect']({ name: 'popup', onDisconnect: { addListener(l) { onDisconnect = l; } } });
+    return () => onDisconnect && onDisconnect();
+  };
+
   return {
-    context, chrome, log, listeners, timers, sessionStore,
+    context, chrome, log, listeners, timers, sessionStore, connectPopup,
     call: (code) => vm.runInContext(code, context)
   };
 }

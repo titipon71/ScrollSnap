@@ -11,6 +11,12 @@ const progressText = document.getElementById('progressText');
 const progressBarFill = document.getElementById('progressBarFill');
 const errorBox = document.getElementById('errorBox');
 
+// เปิด port ค้างไว้ตลอดอายุ popup: background ใช้รู้ว่า popup ยังเปิดอยู่ไหม
+// ถ้า popup ปิดไประหว่าง "กำลังเริ่ม…" background จะแจ้ง error ผ่าน badge แทน (ไม่หายเงียบ)
+try {
+  chrome.runtime.connect?.({ name: 'popup' });
+} catch (_) {}
+
 // โหลดการตั้งค่าที่บันทึกไว้และเช็คสถานะปัจจุบันจาก Background
 document.addEventListener('DOMContentLoaded', async () => {
   const stored = await chrome.storage.local.get(['captureSettings']);
