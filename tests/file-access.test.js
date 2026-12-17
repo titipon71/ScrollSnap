@@ -90,3 +90,35 @@ test('chrome:// with known URL still shows the restricted-page message even when
   assert.match(res.error, /หน้าระบบของเบราว์เซอร์/);
   assert.doesNotMatch(res.error, /Allow access to file URLs/);
 });
+
+test('shortcut: a startup error after injection is reported exactly once (no duplicate pendingError writes)', async () => {
+  const { loadCaptureFlow } = require('./background-helpers');
+  const flow = loadCaptureFlow({ script: { PREPARE_PAGE: () => ({ ok: false, error: 'เตรียมหน้าไม่ได้' }) } });
+  flow.chrome.tabs.query = async () => [{ id: 1, windowId: 1, url: 'https://example.com/', title: 'T' }];
+  let writes = 0;
+  const realSet = flow.chrome.storage.session.set;
+  flow.chrome.storage.session.set = async (obj) => {
+    if ('pendingError' in obj) writes += 1;
+    return realSet(obj);
+  };
+  await flow.listeners.command('start-capture');
+  assert.equal(writes, 1);
+  assert.equal(flow.sessionStore.pendingError.message, 'เตรียมหน้าไม่ได้');
+  assert.equal(flow.log.badgeText.at(-1), '!');
+});
+
+test('shortcut: a restricted page is reported exactly once via the badge', async () => {
+  const { loadCaptureFlow } = require('./background-helpers');
+  const flow = loadCaptureFlow();
+  flow.chrome.tabs.query = async () => [{ id: 1, windowId: 1, url: 'chrome://settings/', title: 'Settings' }];
+  let writes = 0;
+  const realSet = flow.chrome.storage.session.set;
+  flow.chrome.storage.session.set = async (obj) => {
+    if ('pendingError' in obj) writes += 1;
+    return realSet(obj);
+  };
+  await flow.listeners.command('start-capture');
+  assert.equal(writes, 1);
+  assert.match(flow.sessionStore.pendingError.message, /ไม่สามารถแคปหน้าระบบ/);
+  assert.equal(flow.sessionStore.pendingError.tabId, 1);
+});

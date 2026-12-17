@@ -642,6 +642,11 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}, met
     if (blocker) {
       const response = { ok: false, error: blocker };
       onStarted(response);
+      // ไม่ได้เริ่มจาก popup (คีย์ลัด) → ไม่มีที่แสดงข้อความ จึงแจ้งผ่าน badge "!" ที่นี่ที่เดียว
+      // (error ระหว่างเริ่มหลังจากนี้ runCaptureSession แจ้งเองใน catch)
+      if (!meta.popup) {
+        await showErrorFeedback(blocker, { tabId: tab.id, windowId: tab.windowId, tabTitle: tab.title });
+      }
       return response;
     }
 
@@ -843,6 +848,15 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     }
 
     if (frames.length === 0) {
+      if (currentSession.stopRequested) {
+        // ผู้ใช้สั่งหยุดเองก่อนได้เฟรมแรก (กดคีย์ลัดซ้ำ / Esc / เปิด popup) ไม่ใช่ข้อผิดพลาด:
+        // จบเงียบๆ ล้าง badge "..." / ⏸ และ tooltip "หยุดชั่วคราว" โดยไม่ตั้ง badge "!"
+        await updateBadge('');
+        try {
+          await chrome.action.setTitle({ title: DEFAULT_ACTION_TITLE });
+        } catch (_) {}
+        return { ok: false, stopped: true, error: 'ยกเลิกการแคปแล้ว' };
+      }
       throw new Error('ไม่มีเฟรมภาพที่ถูกแคปได้');
     }
 
@@ -959,8 +973,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-const BUSY_MESSAGE_PATTERN = /กำลังแคปหน้าจออยู่แล้ว/;
-
 /**
  * คีย์ลัดไม่มี Popup: ทุกความล้มเหลวตอนเริ่ม (หรือ exception ใดๆ ใน handler) ต้องแสดงผ่าน badge ! + tooltip
  */
@@ -984,11 +996,9 @@ async function handleStartShortcut() {
     target = { tabId: activeTab.id, windowId: activeTab.windowId, tabTitle: activeTab.title };
     const stored = await chrome.storage.local.get(['captureSettings']);
     const settings = (stored && stored.captureSettings) || { hideSticky: true, maxHeight: 20000 };
-    await startFullPageCapture(activeTab, settings, (response) => {
-      if (!response.ok && !BUSY_MESSAGE_PATTERN.test(response.error || '')) {
-        showErrorFeedback(response.error || GENERIC_ERROR_MESSAGE, target);
-      }
-    }, { lockHeld: true });
+    // startFullPageCapture แจ้ง error ผ่าน badge เองทุกกรณี (blocker และ error ระหว่างเริ่ม/กลางทาง)
+    // callback จึงไม่ต้องแจ้งซ้ำ — เดิมแจ้งสองทางพร้อมกันทำให้ pendingError ถูกเขียนแข่งกัน
+    await startFullPageCapture(activeTab, settings, () => {}, { lockHeld: true });
   } catch (err) {
     await showErrorFeedback(friendlyError(err), target);
   } finally {

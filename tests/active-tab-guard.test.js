@@ -127,8 +127,25 @@ test('user stop while paused ends the capture without hanging', async () => {
   const result = await flow.run();
 
   assert.equal(flow.calls.captures, 0);
-  assert.equal(result.ok, false); // ไม่มีเฟรมเลย → error "ไม่มีเฟรมภาพ"
+  // ผู้ใช้สั่งหยุดเองก่อนได้เฟรมแรก → จบเงียบๆ ไม่ใช่ error (ไม่มี badge "!" ค้าง ไม่เปิด Preview)
+  assert.equal(result.ok, false);
+  assert.equal(result.stopped, true);
+  assert.equal(flow.log.badgeText.at(-1), '');
+  assert.ok(!flow.log.badgeText.includes('!'));
+  assert.equal(flow.sessionStore.pendingError, undefined);
+  assert.doesNotMatch(flow.log.titles.at(-1), /หยุดชั่วคราว/);
+  assert.equal(flow.calls.created.length, 0);
   assert.ok(polls < 10);
+});
+
+test('zero frames without a user stop is still reported as an error', async () => {
+  // captureVisibleTab ล้มเหลวขณะแท็บยังแสดงอยู่ (ผู้ใช้ไม่ได้สั่งหยุด) → ยังต้องแจ้ง error ผ่าน badge "!"
+  const flow = flowWith([{ active: true }]);
+  flow.chrome.tabs.captureVisibleTab = (_w, _o, cb) => cb(undefined);
+  const result = await flow.run();
+  assert.equal(result.ok, false);
+  assert.equal(result.stopped, undefined);
+  assert.equal(flow.log.badgeText.at(-1), '!');
 });
 
 /* ---------- B2 regressions (manual test: abort ไม่สม่ำเสมอ) ---------- */
