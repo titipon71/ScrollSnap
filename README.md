@@ -1,6 +1,6 @@
 # 📸 ScrollSnap — Full Page Screenshot Extension
 
-**ScrollSnap** (LongScreenshot) เป็นส่วนขยายเบราว์เซอร์ (Browser Extension) บนมาตรฐาน **Manifest V3** สำหรับแคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Scrolling Screenshot) โดยอัตโนมัติ พัฒนาด้วย Vanilla JavaScript ล้วน โหลดไว ไม่พึ่งพาไลบรารีภายนอก ใช้ได้กับเบราว์เซอร์ตระกูล Chromium เวอร์ชัน 116 ขึ้นไป เช่น Chrome, Microsoft Edge และ Brave
+**ScrollSnap** เป็นส่วนขยายเบราว์เซอร์ (Browser Extension) บนมาตรฐาน **Manifest V3** สำหรับแคปหน้าเว็บแบบยาวทั้งหน้า (Full Page Scrolling Screenshot) โดยอัตโนมัติ พัฒนาด้วย Vanilla JavaScript ล้วน โหลดไว ไม่พึ่งพาไลบรารีภายนอก ใช้ได้กับเบราว์เซอร์ตระกูล Chromium เวอร์ชัน 116 ขึ้นไป เช่น Chrome, Microsoft Edge และ Brave
 
 ---
 
@@ -27,7 +27,7 @@
 2. เปิดเบราว์เซอร์ Chrome, Microsoft Edge หรือ Brave แล้วไปที่หน้า `chrome://extensions/` (หรือ `edge://extensions/`, `brave://extensions/`)
 3. เปิดสวิตช์ **Developer mode** (โหมดนักพัฒนา) ที่มุมขวาบน
 4. คลิกปุ่ม **Load unpacked** (โหลดส่วนขยายที่ยังไม่ได้แพ็ก)
-5. เลือกโฟลเดอร์โปรเจกต์ `ScrollSnap` (หรือ `LongScreenshot`)
+5. เลือกโฟลเดอร์โปรเจกต์ `ScrollSnap`
 
 ---
 
@@ -88,9 +88,14 @@ ScrollSnap/
 │   ├── popup.html
 │   ├── popup.css
 │   └── popup.js
-├── preview/               # หน้าแสดงผลลัพธ์ ต่อภาพด้วย Canvas และส่งออกไฟล์ PNG/JPG/Clipboard
+├── preview/               # หน้าแสดงผลลัพธ์ ต่อภาพด้วย Canvas, ครอปภาพ และส่งออกไฟล์ PNG/JPG/PDF/Clipboard
 │   ├── preview.html
 │   ├── preview.css
 │   └── preview.js
-└── icons/                 # ไอคอนส่วนขยาย (16x16, 48x48, 128x128)
+├── icons/                 # ไอคอนส่วนขยาย (16x16, 48x48, 128x128)
+├── tests/                 # Unit tests (node --test) ไม่ต้องติดตั้ง dependency
+│   ├── background-helpers.js   # โหลด background.js ใน vm พร้อม mock chrome.* API
+│   └── *.test.js               # ทดสอบ flow การแคป, retry, pause/resume, URL ต้องห้าม, file://, badge error, การแบ่ง PDF ฯลฯ
+└── docs/
+    └── manual-test-matrix.md   # รายการทดสอบด้วยมือบนเบราว์เซอร์จริง
 ```

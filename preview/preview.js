@@ -1,5 +1,5 @@
 /**
- * LongScreenshot Preview, Canvas Stitcher, Interactive Cropper & Native PDF Generator
+ * ScrollSnap Preview, Canvas Stitcher, Interactive Cropper & Native PDF Generator
  * นำเฟรมภาพทั้งหมดมาต่อกันอย่างแม่นยำ พร้อมเครื่องมือ Crop 8 ทิศทาง (Auto-scroll + Undo)
  * และรองรับการส่งออก PNG, JPG, Clipboard และ PDF (ทั้งแบบหน้าเดียวยาว และแบ่งหน้า A4)
  */
@@ -78,7 +78,7 @@ function updateImageMetaText(suffix = '') {
  * สร้างชื่อไฟล์ที่สะอาดและปลอดภัยสำหรับบันทึก
  */
 function buildFileName(ext) {
-  const rawTitle = (captureMeta && captureMeta.pageTitle) || 'longscreenshot';
+  const rawTitle = (captureMeta && captureMeta.pageTitle) || 'scrollsnap';
   const cleanTitle =
     rawTitle
       .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '')
@@ -86,7 +86,7 @@ function buildFileName(ext) {
       .replace(/\s+/g, '_')
       .replace(/_+/g, '_')
       .replace(/^_|_$/g, '')
-      .slice(0, 60) || 'longscreenshot';
+      .slice(0, 60) || 'scrollsnap';
   const dateStr = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   return `${cleanTitle}_${dateStr}.${ext}`;
 }
@@ -124,7 +124,7 @@ async function stitchFrames(data) {
 
   captureMeta = data;
   totalFrameCount = frames.length;
-  pageTitleEl.textContent = data.pageTitle || 'Long Screenshot';
+  pageTitleEl.textContent = data.pageTitle || 'ScrollSnap';
 
   const firstImg = await loadImage(frames[0].dataUrl);
   const scaleX = firstImg.naturalWidth / (data.viewportWidth || firstImg.naturalWidth);

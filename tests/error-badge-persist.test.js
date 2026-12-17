@@ -6,7 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { loadBackground, loadCaptureFlow } = require('./background-helpers');
 
-const DEFAULT_TITLE = 'LongScreenshot - แคปหน้าจอยาว';
+const DEFAULT_TITLE = 'ScrollSnap - แคปหน้าจอยาว';
 
 function setup({ tabs = {}, windows = {}, sessionStore } = {}) {
   const tabState = { 5: { id: 5, windowId: 1, active: false }, 6: { id: 6, windowId: 1, active: true }, ...tabs };
