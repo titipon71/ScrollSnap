@@ -26,14 +26,17 @@ function withoutThrottle(src, workDir) {
 async function download(ctx, pv, buttonId) {
   const dir = ctx.browser.downloadDir;
   const before = new Set(fs.readdirSync(dir));
+  const clickedAt = Date.now();
   await pv.page.eval((id) => document.getElementById(id).click(), buttonId);
   const name = await until(
-    () => fs.readdirSync(dir).find((f) => !before.has(f) && !/\.(crdownload|tmp)$/.test(f)),
+    // รอไฟล์ที่เขียนเสร็จแล้วเท่านั้น (ระหว่างดาวน์โหลด Chrome ใช้ชื่อชั่วคราวอย่าง "Unconfirmed 123.crdownload")
+    () => fs.readdirSync(dir).find((f) => !before.has(f) && /\.(png|jpg|pdf)$/.test(f)),
     { timeout: 60000, what: `ไฟล์จาก ${buttonId}` }
   );
   const file = path.join(dir, name);
   await until(() => fs.statSync(file).size > 0, { what: 'เขียนไฟล์เสร็จ' });
   await sleep(300);
+  assertLocalTimestamp(name, clickedAt);
   return { name, file, bytes: fs.readFileSync(file), toast: await pv.page.eval('document.getElementById("statusBanner").textContent') };
 }
 
@@ -58,6 +61,15 @@ function readPdf(bytes) {
     pages: [...text.matchAll(/\/MediaBox \[ 0 0 ([\d.]+) ([\d.]+) \]/g)].map((m) => [Number(m[1]), Number(m[2])]),
     imageHeight: [...text.matchAll(/\/Subtype \/Image \/Width \d+ \/Height (\d+)/g)].reduce((s, m) => s + Number(m[1]), 0)
   };
+}
+
+/** เวลาในชื่อไฟล์ต้องเป็นเวลาเครื่อง (ไม่ใช่ UTC) ตอนกดบันทึก */
+function assertLocalTimestamp(name, clickedAt) {
+  const m = /_(\d{4})-(\d\d)-(\d\d)-(\d\d)-(\d\d)-(\d\d)\.\w+$/.exec(name);
+  assert.ok(m, `ชื่อไฟล์ไม่มีเวลาตามรูปแบบ: ${name}`);
+  const [, y, mo, d, h, mi, s] = m.map(Number);
+  const stamped = new Date(y, mo - 1, d, h, mi, s).getTime();
+  assert.ok(Math.abs(stamped - clickedAt) <= 5000, `เวลาในชื่อไฟล์ ${name} ไม่ตรงกับเวลาเครื่อง ${new Date(clickedAt).toString()}`);
 }
 
 const FILE_NAME = (ext) => new RegExp(`^ส่งออก_a_b_100_\\d{4}-\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d\\.${ext}$`);

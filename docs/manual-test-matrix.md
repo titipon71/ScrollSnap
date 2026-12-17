@@ -7,7 +7,7 @@ unit test (`node --test`) จำลอง Chrome API ด้วย mock จึง
 
 ## ผลทดสอบอัตโนมัติบนเบราว์เซอร์จริง (E2E)
 
-รันล่าสุด 2026-12-17 บน Chrome 159.0.8154.107 และ Brave (Chromium 159.0.8154.107), Windows 10, headless, branch `uat` (รวมการแก้ A10, A11, B5 และ M1, M3)
+รันล่าสุด 2026-12-17 บน Chrome 159.0.8154.107 และ Brave (Chromium 159.0.8154.107), Windows 10, headless, branch `uat` (รวมการแก้ A10, A11, B5 และ M1, M3, คำเตือน PDF และเวลาในชื่อไฟล์)
 วิธีรัน: `node tests/e2e/run.mjs` (ใช้โปรไฟล์ชั่วคราว; เลือกบางข้อด้วย `--only=A,B2` หรือเบราว์เซอร์ด้วย `--browser=chrome`)
 ผลของกลุ่ม A อยู่ในตาราง A ด้านล่าง ข้อที่ไม่อยู่ในตารางเหล่านี้ **ยังไม่ได้ทดสอบ**
 
@@ -23,12 +23,12 @@ unit test (`node --test`) จำลอง Chrome API ด้วย mock จึง
 | B7 | pushState ตอนเลื่อน | ✅ | ✅ | |
 | C1, C3, C4 | หน้าที่แคปไม่ได้ (popup) | ✅ | ✅ | คีย์ลัดยังไม่ทดสอบ |
 | C2 | `brave://settings` (popup) | – | ✅ | |
-| C5 | PDF viewer (popup) | 📝 | 📝 | PDF 6 หน้า ได้แค่ส่วนที่เห็นบนจอ 1 เฟรม ไม่มีคำเตือน |
+| C5 | PDF viewer (popup) | ✅ | ✅ | แคปได้ส่วนที่เห็น 1 เฟรม (ข้อจำกัด) พร้อม toast เตือน — เดิมไม่มีคำเตือน |
 | C6–C10 | file://, query string, "กำลังเริ่ม…", popup ปิด | ✅ | ✅ | ฝั่ง popup |
 | D1 | rate limit แล้ว retry | ✅ | ✅ | |
 | E1, E2 | พื้นที่เล็กเกินไป / เพดาน 30,000 px / 300 เฟรม | ✅ | ✅ | |
 | F1, F2 | service worker ถูกหยุด / ส่วนขยายถูก reload | ✅ | ✅ | แก้แล้ว (M1): เดิมหน้าค้างสภาพซ่อน scrollbar/header และ badge ค้างที่ % |
-| G1–G4 | PNG, JPG, Clipboard, PDF, ชื่อไฟล์ | ✅ | ✅ | PDF ยังไม่ได้ลองใน viewer อื่น |
+| G1–G4 | PNG, JPG, Clipboard, PDF, ชื่อไฟล์ | ✅ | ✅ | เวลาในชื่อไฟล์เป็นเวลาเครื่อง (เดิมเป็น UTC); PDF ยังไม่ได้ลองใน viewer อื่น |
 | H1 | คำเตือนสิทธิ์ | ✅ | ✅ | |
 | H2 | หลัง popup ปิด และอ่าน `tabs.get().url` ขณะแท็บไม่ active | ✅ | ✅ | ตรวจใน B1; คีย์ลัดยังไม่ทดสอบ |
 
@@ -73,7 +73,7 @@ unit test (`node --test`) จำลอง Chrome API ด้วย mock จึง
 | C2 | `brave://settings` / `edge://settings` | เหมือน C1 | เหมือน C1 |
 | C3 | `view-source:https://example.com` | เหมือน C1 | เหมือน C1 |
 | C4 | `https://chromewebstore.google.com/` | เหมือน C1 | เหมือน C1 |
-| C5 | หน้า PDF viewer ของเบราว์เซอร์ | บันทึกผลจริง (อาจแคปได้บางส่วนหรือ error) | บันทึกผลจริง |
+| C5 | หน้า PDF viewer ของเบราว์เซอร์ | แคปได้เฉพาะส่วนที่เห็นบนจอ (ข้อจำกัดของเบราว์เซอร์) และหน้า Preview ขึ้น toast "หน้า PDF แคปได้เฉพาะส่วนที่เห็นบนจอ…" | เหมือนฝั่ง popup |
 | C6 | `file:///...html` ปิด "Allow access to file URLs" | ข้อความไทยบอกให้เปิด **"Allow access to file URLs"** ที่หน้ารายละเอียดส่วนขยาย (ไม่ใช่ข้อความ "หน้าระบบของเบราว์เซอร์") | badge `!` + tooltip ข้อความเดียวกัน (ต้องมี feedback เสมอ) ค้างไว้แบบเดียวกับ C1 |
 | C7 | `file:///...html` เปิด file access | แคปได้ปกติ | แคปได้ปกติ |
 | C8 | หน้าเว็บปกติที่มี `?q=chrome.google.com/webstore` ใน URL | แคปได้ปกติ (ไม่ถูกตีว่า restricted) | แคปได้ปกติ |
@@ -104,7 +104,7 @@ unit test (`node --test`) จำลอง Chrome API ด้วย mock จึง
 
 | # | กรณี | ผลที่คาดหวัง |
 |---|---|---|
-| G1 | PNG / JPG / Clipboard | ได้ไฟล์ชื่อถูกต้อง เปิดได้ |
+| G1 | PNG / JPG / Clipboard | ได้ไฟล์ชื่อถูกต้อง เวลาในชื่อไฟล์ตรงกับเวลาเครื่องตอนกดบันทึก (ไม่ใช่ UTC) เปิดได้ |
 | G2 | PDF หน้าเดียวยาว (≤14,000 pt) และ >14,000 pt | 1 หน้า / แบ่งหน้าพร้อม toast แจ้ง |
 | G3 | PDF A4 | แบ่งหน้า เปิดได้ใน Chrome และ PDF viewer อื่น |
 | G4 | Brave: ชื่อไฟล์ PDF | ชื่อไฟล์ไม่ถูกเปลี่ยนเป็น UUID |

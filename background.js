@@ -136,6 +136,8 @@ function urlWithoutHash(url) {
 }
 
 const PAGE_CHANGED_MESSAGE = 'หน้าเว็บเปลี่ยนไประหว่างแคป จึงหยุดแคป';
+const PDF_VIEWER_MESSAGE =
+  'หน้า PDF แคปได้เฉพาะส่วนที่เห็นบนจอ หากต้องการทั้งไฟล์ ให้ใช้ปุ่มดาวน์โหลดหรือพิมพ์ของตัวแสดง PDF';
 const PING_TIMEOUT_MS = 2000;
 
 /**
@@ -784,7 +786,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     pageTitle = metrics.pageTitle;
     pageUrl = metrics.pageUrl;
     const docToken = metrics.docToken;
-    let truncatedReason = null;
+    let truncatedReason = metrics.isPdfViewer ? PDF_VIEWER_MESSAGE : null;
 
     if (metrics.stepHeight < MIN_STEP_HEIGHT) {
       throw new Error(`พื้นที่เลื่อนที่มองเห็นเล็กเกินไป (${Math.round(metrics.stepHeight)} px) ไม่สามารถแคปได้`);

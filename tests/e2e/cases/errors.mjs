@@ -60,25 +60,16 @@ export default [
   restricted('C4', 'Chrome Web Store', 'https://chromewebstore.google.com/'),
   {
     id: 'C5',
-    title: 'PDF viewer ของเบราว์เซอร์ (บันทึกพฤติกรรม)',
+    title: 'PDF viewer ของเบราว์เซอร์: แคปส่วนที่เห็นและเตือน',
     async run(ctx) {
-      ctx.record();
       const page = await ctx.browser.open(ctx.server.url('/sample.pdf'), { wait: false });
       await sleep(3000);
-      const popup = await ctx.snap.openPopup(page);
-      popup.eval(() => document.getElementById('startBtn').click()).catch(() => {});
-      const outcome = await until(
-        async () => {
-          if (await ctx.snap.previewCount()) return 'preview';
-          if (!(await ctx.snap.popupOpen())) return null;
-          return (await ctx.snap.popupState(popup).catch(() => ({}))).error;
-        },
-        { timeout: 30000, what: 'ผลการแคป PDF' }
-      );
-      if (outcome !== 'preview') return ctx.note(`error ใน popup: ${outcome}`);
+      await ctx.snap.start(page);
       const pv = await ctx.snap.preview();
       await pv.page.screenshot(ctx.shot());
-      ctx.note(`PDF 6 หน้า → ภาพ ${pv.width}×${pv.height} px, ${pv.frames} เฟรม, toast: ${pv.toast || '-'}`);
+      ctx.note(`PDF 6 หน้า → ภาพ ${pv.width}×${pv.height} px, ${pv.frames} เฟรม, toast: ${pv.toast}`);
+      assert.equal(pv.frames, 1);
+      assert.match(pv.toast, /หน้า PDF แคปได้เฉพาะส่วนที่เห็นบนจอ/);
     }
   },
   {

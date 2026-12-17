@@ -563,6 +563,8 @@
       // ว่างได้ หน้า Preview จะใช้ชื่อสำรอง 'scrollsnap' / 'ScrollSnap' เอง
       pageTitle: document.title || '',
       pageUrl: window.location.href,
+      // ตัวแสดง PDF ของเบราว์เซอร์: เนื้อหาอยู่ในส่วนที่ส่วนขยายเลื่อนไม่ได้ จึงแคปได้แค่จอเดียว
+      isPdfViewer: document.contentType === 'application/pdf',
       docToken: captureState.docToken
     };
   }

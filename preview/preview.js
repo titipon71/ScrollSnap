@@ -75,6 +75,21 @@ function updateImageMetaText(suffix = '') {
 }
 
 /**
+ * เวลาเครื่องของผู้ใช้ในรูปแบบ YYYY-MM-DD-HH-mm-ss (ไม่ใช่ UTC ซึ่งในไทยช้ากว่าจริง 7 ชั่วโมง)
+ */
+function formatLocalTimestamp(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return [
+    date.getFullYear(),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+    pad(date.getHours()),
+    pad(date.getMinutes()),
+    pad(date.getSeconds())
+  ].join('-');
+}
+
+/**
  * สร้างชื่อไฟล์ที่สะอาดและปลอดภัยสำหรับบันทึก
  */
 function buildFileName(ext) {
@@ -87,7 +102,7 @@ function buildFileName(ext) {
       .replace(/_+/g, '_')
       .replace(/^_|_$/g, '')
       .slice(0, 60) || 'scrollsnap';
-  const dateStr = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const dateStr = formatLocalTimestamp(new Date());
   return `${cleanTitle}_${dateStr}.${ext}`;
 }
 
