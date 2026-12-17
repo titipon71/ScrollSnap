@@ -6,7 +6,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { loadBackground, loadCaptureFlow } = require('./background-helpers');
 
-const DEFAULT_TITLE = 'ScrollSnap - แคปหน้าจอยาว';
+// อ่านจาก manifest เพื่อให้เทสต์ล้มถ้า DEFAULT_ACTION_TITLE ใน background.js ไม่ตรงกับ default_title
+const DEFAULT_TITLE = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '..', 'manifest.json'), 'utf8')
+).action.default_title;
 
 function setup({ tabs = {}, windows = {}, sessionStore } = {}) {
   const tabState = { 5: { id: 5, windowId: 1, active: false }, 6: { id: 6, windowId: 1, active: true }, ...tabs };

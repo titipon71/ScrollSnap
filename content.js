@@ -486,7 +486,8 @@
 
     return {
       ...getMetrics(),
-      pageTitle: document.title || 'Screenshot',
+      // ว่างได้ หน้า Preview จะใช้ชื่อสำรอง 'scrollsnap' / 'ScrollSnap' เอง
+      pageTitle: document.title || '',
       pageUrl: window.location.href
     };
   }
