@@ -13,8 +13,15 @@ const errorBox = document.getElementById('errorBox');
 
 // เปิด port ค้างไว้ตลอดอายุ popup: background ใช้รู้ว่า popup ยังเปิดอยู่ไหม
 // ถ้า popup ปิดไประหว่าง "กำลังเริ่ม…" background จะแจ้ง error ผ่าน badge แทน (ไม่หายเงียบ)
+// ถ้าเชื่อมต่อไม่ได้ (เช่น service worker ที่รันอยู่ยังเป็นเวอร์ชันเก่าที่ไม่มี onConnect เพราะยังไม่ได้ reload
+// ส่วนขยาย) Chrome จะตัด port พร้อม lastError "Could not establish connection. Receiving end does not exist."
+// ต้องอ่าน lastError ใน onDisconnect ไม่งั้นจะขึ้น "Unchecked runtime.lastError" ในหน้า Errors ของส่วนขยาย
+// (การแจ้ง error ยังทำงานได้: background ไม่เห็น port จึงใช้ badge "!" แทน)
 try {
-  chrome.runtime.connect?.({ name: 'popup' });
+  const popupPort = chrome.runtime.connect?.({ name: 'popup' });
+  popupPort?.onDisconnect?.addListener(() => {
+    void chrome.runtime.lastError;
+  });
 } catch (_) {}
 
 // โหลดการตั้งค่าที่บันทึกไว้และเช็คสถานะปัจจุบันจาก Background
@@ -37,6 +44,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (status && status.isCapturing) {
       // ถ้าระหว่างกำลังแคปอยู่แล้ว ผู้ใช้คลิกที่ไอคอน Extension อีกครั้ง ให้สั่งหยุดและรวมภาพทันทีตามที่ตกลงไว้
       chrome.runtime.sendMessage({ type: 'USER_STOP_CAPTURE' }, () => {
+        void chrome.runtime.lastError;
         window.close();
       });
     }
@@ -93,6 +101,7 @@ startBtn.addEventListener('click', () => {
 
 stopBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'USER_STOP_CAPTURE' }, () => {
+    void chrome.runtime.lastError;
     window.close();
   });
 });
