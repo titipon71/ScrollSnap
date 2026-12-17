@@ -179,13 +179,38 @@
   }
 
   /**
+   * ขนาดพื้นที่ที่เห็นจริง (CSS px ทศนิยม): innerWidth/innerHeight ถูกปัดเป็นจำนวนเต็ม ที่ DPR ไม่เป็นจำนวนเต็ม
+   * (เช่น Windows scale 125%) ค่าที่ปัดขึ้นจะทำให้เลื่อนเกินพื้นที่ที่เห็นและภาพขาดตรงรอยต่อ
+   * ขณะผู้ใช้ pinch-zoom อยู่ visualViewport คือส่วนที่ซูม จึงใช้ค่าเดิม
+   */
+  function getVisibleViewportSize() {
+    const vv = window.visualViewport;
+    if (vv && Math.abs(vv.scale - 1) < 1e-3) {
+      return { width: vv.width, height: vv.height };
+    }
+    return { width: window.innerWidth, height: window.innerHeight };
+  }
+
+  /**
+   * ความสูงของช่วง [top, bottom) หลังเบราว์เซอร์วางขอบลง pixel จริง (ปัดเศษแบบเดียวกับ Chrome)
+   * ใช้เป็นระยะเลื่อน เพื่อให้ทุกเฟรมเลื่อนพอดีจำนวน pixel จริงที่เห็น ไม่ขาดและไม่ซ้อน
+   */
+  function snappedHeight(top, bottom, dpr) {
+    return (toDevicePixel(bottom, dpr) - toDevicePixel(top, dpr)) / dpr;
+  }
+
+  /** ตำแหน่ง CSS px → แถว pixel จริง (เผื่อค่าทศนิยมที่คลาดเล็กน้อย เช่น 711.2000122 ที่ทำให้ 62.5 กลายเป็น 62.4999) */
+  function toDevicePixel(value, dpr) {
+    return Math.round(value * dpr + 1e-3);
+  }
+
+  /**
    * อ่านค่าตำแหน่ง Scroll และขนาดของเป้าหมายปัจจุบัน
    */
   function getMetrics() {
     const target = captureState.scrollTarget;
     const dpr = window.devicePixelRatio || 1;
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
+    const { width: viewportWidth, height: viewportHeight } = getVisibleViewportSize();
     const collapseOffset = getLayoutCollapseOffset();
 
     if (!target || target.type === 'window') {
@@ -203,7 +228,7 @@
         scrollTop: rawScrollTop + collapseOffset,
         collapseOffset,
         totalHeight: totalHeight + collapseOffset,
-        stepHeight: viewportHeight,
+        stepHeight: snappedHeight(0, viewportHeight, dpr),
         viewportWidth,
         viewportHeight,
         dpr,
@@ -236,7 +261,7 @@
         scrollTop: el.scrollTop + collapseOffset,
         collapseOffset,
         totalHeight: el.scrollHeight + collapseOffset,
-        stepHeight: visibleHeight,
+        stepHeight: snappedHeight(visibleTop, visibleBottom, dpr),
         viewportWidth,
         viewportHeight,
         dpr,

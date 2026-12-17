@@ -33,7 +33,11 @@ const server = await startServer();
 const results = [];
 let failed = 0;
 
-async function runCase(name, exe, c) {
+// เคสที่ต้องทำ action ในช่วง ~350 ms ก่อนได้เฟรมแรก อาจพลาดจังหวะเมื่อเครื่องมีงานมาก: รันใหม่ได้ไม่เกิน 2 ครั้ง
+// (เฉพาะเมื่อตัวทดสอบเองรายงานว่าช้าไป ไม่ใช่เมื่อส่วนขยายทำงานผิด)
+const TOO_SLOW = 'ตัวทดสอบช้าไป';
+
+async function runCase(name, exe, c, attempt = 1) {
   const started = Date.now();
   const r = { browser: name, id: c.id, title: c.title, status: 'pass', notes: [] };
   const shot = (label = '') => path.join(outDir, `${name}-${c.id}${label && `-${label}`}.png`);
@@ -55,6 +59,11 @@ async function runCase(name, exe, c) {
     await browser?.close();
   }
   r.seconds = Math.round((Date.now() - started) / 100) / 10;
+  if (r.status === 'FAIL' && r.error.startsWith(TOO_SLOW) && attempt < 3) {
+    console.log(`   ↻ ${name} ${c.id}: ${r.error} — รันใหม่ครั้งที่ ${attempt + 1}`);
+    return runCase(name, exe, c, attempt + 1);
+  }
+  if (attempt > 1) r.notes.push(`ผ่านในการรันครั้งที่ ${attempt} (ครั้งก่อนตัวทดสอบช้าไป)`);
   results.push(r);
   if (r.status === 'FAIL') failed++;
   const mark = { pass: '✅', FAIL: '❌', record: '📝' }[r.status];

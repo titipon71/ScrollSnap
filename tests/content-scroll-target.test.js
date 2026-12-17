@@ -34,7 +34,7 @@ class FakeEl {
   remove() { this.removed = true; }
 }
 
-function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComputed = {}, htmlComputed = {}, bodyProps = {}, elements = [], raf = (fn) => setTimeout(fn, 0) }) {
+function loadContent({ viewport = { w: 1000, h: 800 }, visualViewport, dpr = 1, docScrollHeight, bodyComputed = {}, htmlComputed = {}, bodyProps = {}, elements = [], raf = (fn) => setTimeout(fn, 0) }) {
   const html = new FakeEl({ tag: 'HTML', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: htmlComputed });
   const body = new FakeEl({ tag: 'BODY', scrollHeight: docScrollHeight, clientHeight: viewport.h, computed: bodyComputed, ...bodyProps });
   const head = { children: [], appendChild(el) { this.children.push(el); } };
@@ -45,7 +45,8 @@ function loadContent({ viewport = { w: 1000, h: 800 }, docScrollHeight, bodyComp
   const window = {
     innerWidth: viewport.w,
     innerHeight: viewport.h,
-    devicePixelRatio: 1,
+    devicePixelRatio: dpr,
+    visualViewport,
     scrollY: 0,
     scrollX: 0,
     location: { href: 'file:///tiny.html' },
@@ -250,4 +251,46 @@ test('F1: a finished capture closes its port, and a late disconnect of an old po
   assert.equal(page.ports[1].closed, false);
   assert.equal((await page.send({ type: 'PING' })).token, info.docToken);
   assert.deepEqual(page.sent, []);
+});
+
+test('M3: at a fractional DPR the step is the real visible height, not the rounded innerHeight', async () => {
+  // Chrome ที่ DPR 1.25 หน้าต่างสูง 800: innerHeight ปัดขึ้นเป็น 706 แต่เห็นจริง 705.6 (882 pixel จริง)
+  const page = loadContent({
+    viewport: { w: 984, h: 706 },
+    visualViewport: { width: 984, height: 705.5999755859375, scale: 1 },
+    dpr: 1.25,
+    docScrollHeight: 8000
+  });
+  const { info } = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(info.stepHeight * 1.25, 882);
+  assert.equal(info.cropRect.height, 705.5999755859375);
+  assert.equal(info.viewportHeight, 705.5999755859375);
+});
+
+test('M3: a scroll container steps by the device pixels it actually covers', async () => {
+  const box = new FakeEl({
+    rect: { top: 50, left: 200, width: 784, height: 655.6 },
+    scrollHeight: 5000,
+    clientHeight: 656,
+    computed: { overflowY: 'auto' }
+  });
+  const page = loadContent({
+    viewport: { w: 984, h: 706 },
+    visualViewport: { width: 984, height: 705.6, scale: 1 },
+    dpr: 1.25,
+    docScrollHeight: 706,
+    elements: [box]
+  });
+  const { info } = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(info.targetType, 'element');
+  assert.equal(Math.round(info.stepHeight * 1.25), 882 - 63); // ขอบบน 62.5 → 63, ขอบล่าง 882
+});
+
+test('M3: while pinch-zoomed the rounded innerHeight is used as before', async () => {
+  const page = loadContent({
+    visualViewport: { width: 500, height: 400, scale: 2 },
+    docScrollHeight: 3000
+  });
+  const { info } = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  assert.equal(info.stepHeight, 800);
 });

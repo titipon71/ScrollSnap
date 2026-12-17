@@ -18,6 +18,30 @@ async function captureAndCheck({ snap, shot, note }, page, height, { dpr = 1, st
   return { pv, strip };
 }
 
+/** แคปที่ DPR ใดๆ แล้วตรวจว่าต่อสนิททุก pixel จริงและกว้างเท่าพื้นที่ที่เห็นจริง */
+async function captureAtDpr(ctx, url, height, dpr, { sidebar = 0, lastRowsUnreachable = 0 } = {}) {
+  const page = await ctx.browser.open(ctx.server.url(url));
+  // วัดแบบเดียวกับตอนแคป: ส่วนขยายซ่อน scrollbar ระหว่างแคป
+  const vp = await page.eval(() => {
+    const style = document.createElement('style');
+    style.textContent = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}';
+    document.head.appendChild(style);
+    const size = { w: visualViewport.width, h: visualViewport.height, ih: innerHeight, dpr: devicePixelRatio };
+    style.remove();
+    return size;
+  });
+  assert.ok(Math.abs(vp.dpr - dpr) < 1e-6, `DPR ${vp.dpr}`);
+  await ctx.snap.start(page);
+  const pv = await ctx.snap.preview();
+  await pv.page.screenshot(ctx.shot());
+  const strip = await readStrip(pv, { dpr });
+  ctx.note(`viewport ${vp.h} (innerHeight ${vp.ih}) → ภาพ ${pv.width}×${pv.height}, ${pv.frames} เฟรม, รอยต่อเพี้ยน ${strip.seams.length}${strip.seams.length ? ` ${JSON.stringify(strip.seams.slice(0, 3))}` : ''}`);
+  assertSeamless(strip, height - lastRowsUnreachable);
+  assert.ok(strip.maxDrift <= 1, `ตำแหน่งคลาดสะสม ${strip.maxDrift} px`);
+  assert.ok(Math.abs(pv.width - (vp.w - sidebar) * dpr) <= 1, 'ความกว้างต้องเท่าพื้นที่ที่เห็นจริง × DPR');
+  assert.ok(Math.abs(pv.height - height * dpr) <= 1 + lastRowsUnreachable * dpr, `ความสูงภาพ ${pv.height} ต้องเป็น ${height * dpr}`);
+}
+
 export default [
   {
     id: 'A1',
@@ -67,35 +91,30 @@ export default [
       note('header ปรากฏครั้งเดียว ปุ่มลอยไม่ติด หน้าเว็บกลับไปตำแหน่งเลื่อนเดิม');
     }
   },
-  ...[
-    ['A3', 2],
-    ['A4', 1.25]
-  ].map(([id, dpr]) => ({
-    id,
-    title: `DPR ${dpr}`,
-    launch: { dpr },
+  {
+    id: 'A3',
+    title: 'DPR 2',
+    launch: { dpr: 2 },
     async run(ctx) {
-      const page = await ctx.browser.open(ctx.server.url('/strip?h=8000'));
-      const vp = await viewport(page);
-      assert.equal(vp.dpr, dpr);
-      await ctx.snap.start(page);
-      const pv = await ctx.snap.preview();
-      await pv.page.screenshot(ctx.shot());
-      const strip = await readStrip(pv, { dpr });
-      ctx.note(`ภาพ ${pv.width}×${pv.height} px (innerWidth ${vp.w}), ${pv.frames} เฟรม, เลื่อนสะสมสูงสุด ${strip.maxDrift} px`);
-      ctx.note(`รอยต่อที่เพี้ยน: ${strip.seams.length}${strip.seams.length ? ` ${JSON.stringify(strip.seams.slice(0, 5))}` : ''}`);
-      assert.ok(Math.abs(pv.width - vp.w * dpr) <= 1, 'ความกว้างต้องเป็น physical px');
-      assert.equal(strip.foreign, 0);
-      if (Number.isInteger(dpr)) assertSeamless(strip, 8000);
-      else {
-        // M3 (ทราบแล้ว): ยอมให้คลาดเคลื่อนรอยละไม่เกิน 1 logical px
-        const worst = Math.max(0, ...strip.seams.map(([, a, b]) => Math.abs(b - a)));
-        assert.ok(worst <= 2, `รอยต่อเพี้ยนเกิน ±1px: ${JSON.stringify(strip.seams)}`);
-        assert.equal(strip.first, 0);
-        assert.ok(strip.last >= 7998);
-      }
+      await captureAtDpr(ctx, '/strip?h=8000', 8000, 2);
     }
-  })),
+  },
+  // A4: DPR ไม่เป็นจำนวนเต็ม (Windows scale 110%–225%) กับหน้าต่างที่ทำให้ innerHeight ถูกปัดขึ้นและลง
+  ...[1.1, 1.25, 1.5, 1.75, 2.25].flatMap((dpr) =>
+    [800, 801].map((height) => ({
+      id: `A4-${dpr}-${height}`,
+      title: `DPR ${dpr} หน้าต่างสูง ${height}`,
+      launch: { dpr, height },
+      run: (ctx) => captureAtDpr(ctx, '/strip?h=8000', 8000, dpr)
+    }))
+  ),
+  {
+    id: 'A4-1.25-inner',
+    title: 'DPR 1.25 scroll container ใน <div>',
+    launch: { dpr: 1.25 },
+    // Chrome ปัด clientHeight (655.6 → 656) จึงเลื่อน <div> ได้สุดแค่ 4,344: แถวครึ่ง px สุดท้ายไม่เคยแสดงบนจอ
+    run: (ctx) => captureAtDpr(ctx, '/inner', 5000, 1.25, { sidebar: 200, lastRowsUnreachable: 1 })
+  },
   {
     id: 'A5',
     title: 'Inner scroll container (หน้าจำลอง)',

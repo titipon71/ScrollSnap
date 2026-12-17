@@ -130,6 +130,40 @@ function computeOutputScale(width, height) {
 }
 
 /**
+ * วางแผนว่าแต่ละเฟรมให้แถวใดของภาพผลลัพธ์ คิดเป็น pixel จริงในพิกัดของหน้าเว็บ:
+ * เฟรมที่เลื่อนไป scrollTop มีแถวบนสุดอยู่ที่ round(scrollTop × scale) และใช้เฉพาะแถวที่เฟรมก่อนหน้ายังไม่มี
+ * (ไม่บวกความสูงที่ปัดเศษแล้วต่อกัน ซึ่งทำให้คลาดสะสมที่ DPR ไม่เป็นจำนวนเต็ม)
+ * ขอบของพื้นที่ crop ปัดเศษแบบเดียวกับที่เบราว์เซอร์วางขอบ element ลง pixel จริง
+ * คืน { segments, width, height, gaps } — gaps คือช่วงที่ไม่มีเฟรมใดครอบ (ไม่ควรเกิด)
+ */
+function planSegments(frames, scaleX, scaleY) {
+  // เผื่อค่าทศนิยมที่คลาดเล็กน้อย (เช่น 50 × 1.2499999 = 62.4999 ต้องได้ 63 แบบเดียวกับเบราว์เซอร์)
+  const x = (v) => Math.round(v * scaleX + 1e-3);
+  const y = (v) => Math.round(v * scaleY + 1e-3);
+  const first = frames[0].cropRect;
+  const width = x(first.x + first.width) - x(first.x);
+  const origin = y(frames[0].scrollTop);
+  const segments = [];
+  const gaps = [];
+  let end = 0;
+
+  frames.forEach((f, frameIndex) => {
+    const crop = f.cropRect;
+    const top = y(crop.y);
+    const rows = y(crop.y + crop.height) - top;
+    const at = y(f.scrollTop) - origin; // แถวในภาพผลลัพธ์ของขอบบนเฟรมนี้
+    if (at > end) gaps.push({ frameIndex, at: end, rows: at - end });
+    const from = Math.max(at, end);
+    const sh = at + rows - from;
+    if (sh <= 0) return;
+    segments.push({ frameIndex, sx: x(crop.x), sy: top + (from - at), sw: width, sh, dy: from });
+    end = from + sh;
+  });
+
+  return { segments, width, height: end, gaps };
+}
+
+/**
  * นำชุดเฟรมภาพมาคำนวณระยะเลื่อนจริงและต่อกันลงบน HTML5 Canvas
  */
 async function stitchFrames(data) {
@@ -144,51 +178,14 @@ async function stitchFrames(data) {
   pageTitleEl.textContent = data.pageTitle || 'ScrollSnap';
 
   const firstImg = await loadImage(frames[0].dataUrl);
-  const scaleX = firstImg.naturalWidth / (data.viewportWidth || firstImg.naturalWidth);
-  const scaleY = firstImg.naturalHeight / (data.viewportHeight || firstImg.naturalHeight);
+  // ใช้ DPR ที่วัดจากหน้าเว็บตรงๆ เมื่อขนาดภาพสอดคล้องกับ DPR (ค่าหารจากขนาดภาพมีทศนิยมคลาดเล็กน้อย)
+  const toScale = (ratio) => (data.dpr && Math.abs(ratio - data.dpr) < 0.01 ? data.dpr : ratio);
+  const scaleX = toScale(firstImg.naturalWidth / (data.viewportWidth || firstImg.naturalWidth));
+  const scaleY = toScale(firstImg.naturalHeight / (data.viewportHeight || firstImg.naturalHeight));
 
-  const firstCrop = frames[0].cropRect;
-  const outputWidth = Math.round(firstCrop.width * scaleX);
-
-  const segments = [];
-  let totalOutputHeight = 0;
-
-  for (let i = 0; i < frames.length; i++) {
-    const f = frames[i];
-    const crop = f.cropRect;
-
-    if (i === 0) {
-      const sh = Math.round(crop.height * scaleY);
-      segments.push({
-        frameIndex: i,
-        sx: Math.round(crop.x * scaleX),
-        sy: Math.round(crop.y * scaleY),
-        sw: outputWidth,
-        sh,
-        dy: 0
-      });
-      totalOutputHeight += sh;
-    } else {
-      const prevFrame = frames[i - 1];
-      const deltaLogicalY = f.scrollTop - prevFrame.scrollTop;
-      if (deltaLogicalY <= 0) continue;
-
-      const newLogicalHeight = Math.min(deltaLogicalY, crop.height);
-      const overlapLogicalHeight = crop.height - newLogicalHeight;
-
-      const sy = Math.round((crop.y + overlapLogicalHeight) * scaleY);
-      const sh = Math.round(newLogicalHeight * scaleY);
-
-      segments.push({
-        frameIndex: i,
-        sx: Math.round(crop.x * scaleX),
-        sy,
-        sw: outputWidth,
-        sh,
-        dy: totalOutputHeight
-      });
-      totalOutputHeight += sh;
-    }
+  const { segments, width: outputWidth, height: totalOutputHeight, gaps } = planSegments(frames, scaleX, scaleY);
+  if (gaps.length) {
+    console.warn('ScrollSnap: บางช่วงของหน้าไม่มีเฟรมใดแคปไว้', gaps);
   }
 
   const outputScale = computeOutputScale(outputWidth, totalOutputHeight);
