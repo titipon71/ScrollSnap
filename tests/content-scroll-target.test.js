@@ -81,7 +81,7 @@ function loadContent({ viewport = { w: 1000, h: 800 }, visualViewport, dpr = 1, 
     }
   };
   const context = {
-    window, document, chrome, console, Math, Error, Number, Set, Map, String,
+    window, document, chrome, console, Math, Error, Number, Set, Map, String, URL,
     requestAnimationFrame: raf,
     setTimeout, clearTimeout
   };
@@ -293,4 +293,78 @@ test('M3: while pinch-zoomed the rounded innerHeight is used as before', async (
   });
   const { info } = await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
   assert.equal(info.stepHeight, 800);
+});
+
+/* ---------- การย้ายหน้าในเว็บ SPA ที่ผู้ใช้ทำเองระหว่างแคป ---------- */
+
+/** ลิงก์จำลอง: คลิกที่ลูกของลิงก์ก็หา <a> เจอผ่าน closest() */
+function fakeLink(href, attrs = {}) {
+  const all = { href, ...attrs };
+  const link = {
+    getAttribute: (k) => (k in all ? all[k] : null),
+    hasAttribute: (k) => k in all
+  };
+  return { closest: (sel) => (sel === 'a[href]' ? link : null) };
+}
+
+async function spaPage(url = 'https://app.example.com/feed') {
+  const page = loadContent({ docScrollHeight: 3000 });
+  page.window.location.href = url;
+  await page.send({ type: 'PREPARE_PAGE', hideFixed: false });
+  const click = (target, extra = {}) =>
+    page.listeners.get('click')({ isTrusted: true, button: 0, target, ...extra });
+  const ping = () => page.send({ type: 'PING' });
+  return { page, click, ping };
+}
+
+test('SPA: clicking a link that the router turns into a new route is reported as a page change', async () => {
+  const { page, click, ping } = await spaPage();
+  click(fakeLink('/settings'));
+  assert.equal((await ping()).routeChanged, false, 'URL ยังไม่เปลี่ยน = ยังไม่ถือว่าย้ายหน้า');
+  page.window.location.href = 'https://app.example.com/settings'; // router เรียก pushState หลังคลิก
+  assert.equal((await ping()).routeChanged, true);
+});
+
+test('SPA: history.pushState while scrolling (no click) is not a page change', async () => {
+  const { page, ping } = await spaPage();
+  page.window.location.href = 'https://app.example.com/feed/page-2?y=800';
+  assert.equal((await ping()).routeChanged, false);
+  page.window.location.href = 'https://app.example.com/feed/page-3?y=1600';
+  assert.equal((await ping()).routeChanged, false);
+});
+
+test('SPA: in-page #anchor links, javascript: links, new-tab and modified clicks do not arm the check', async () => {
+  const { page, click, ping } = await spaPage();
+  click(fakeLink('#comments'));
+  click(fakeLink('javascript:void 0'));
+  click(fakeLink('/other', { target: '_blank' }));
+  click(fakeLink('/other', { download: '' }));
+  click(fakeLink('/other'), { ctrlKey: true });
+  click(fakeLink('/other'), { button: 1 });
+  click(fakeLink('/other'), { isTrusted: false });
+  page.window.location.href = 'https://app.example.com/feed/page-2'; // pushState ตอนเลื่อน
+  assert.equal((await ping()).routeChanged, false);
+});
+
+test('SPA: Back/Forward (popstate) to another URL is a page change, but going back over a #hash is not', async () => {
+  const hashOnly = await spaPage();
+  hashOnly.page.window.location.href = 'https://app.example.com/feed#top';
+  hashOnly.page.listeners.get('popstate')();
+  assert.equal((await hashOnly.ping()).routeChanged, false);
+
+  const route = await spaPage();
+  route.page.window.location.href = 'https://app.example.com/inbox';
+  route.page.listeners.get('popstate')();
+  // กลับมา URL เดิมทีหลังก็ยังนับว่าย้ายหน้าไปแล้ว (เฟรมช่วงนั้นเป็นอีกหน้า)
+  route.page.window.location.href = 'https://app.example.com/feed';
+  assert.equal((await route.ping()).routeChanged, true);
+});
+
+test('SPA: the navigation listeners are removed when the page is restored', async () => {
+  const { page } = await spaPage();
+  assert.equal(page.listeners.has('click'), true);
+  assert.equal(page.listeners.has('popstate'), true);
+  await page.send({ type: 'RESTORE_PAGE' });
+  assert.equal(page.listeners.has('click'), false);
+  assert.equal(page.listeners.has('popstate'), false);
 });

@@ -143,7 +143,8 @@ const PING_TIMEOUT_MS = 2000;
 /**
  * URL ระหว่างแคปยังเป็น "หน้าเดิม" หรือไม่
  * - http(s): เทียบแค่ origin เพราะหลายเว็บเปลี่ยน path/query ด้วย history.pushState ระหว่างเลื่อน
- *   (การย้ายหน้าจริงภายใน origin เดียวกันตรวจด้วย PING + docToken ใน assertSameDocument แทน)
+ *   (การย้ายหน้าจริงภายใน origin เดียวกันตรวจด้วย PING + docToken ใน assertSameDocument แทน
+ *   ส่วนการย้ายหน้าในเว็บ SPA ที่ผู้ใช้คลิกเอง content.js ตอบมาใน PING เป็น routeChanged)
  * - scheme อื่น เช่น file: (origin เป็น "null" ทุกไฟล์): เทียบ URL เต็มโดยไม่นับ #hash เหมือนเดิม
  */
 function isSameDocumentUrl(current, start) {
@@ -167,12 +168,14 @@ async function assertSameDocument(tabId, expectedToken) {
   try {
     res = await sendToTab(tabId, { type: 'PING' }, PING_TIMEOUT_MS);
   } catch (err) {
-    if (/Receiving end does not exist|Could not establish connection/i.test((err && err.message) || '')) {
+    // "back/forward cache": หน้าเดิมถูกย้ายเข้า bfcache ระหว่างรอคำตอบ = ผู้ใช้ย้ายไปหน้าอื่นแล้ว
+    if (/Receiving end does not exist|Could not establish connection|back\/forward cache/i.test((err && err.message) || '')) {
       throw new Error(PAGE_CHANGED_MESSAGE);
     }
     return;
   }
-  if (res && res.ok && res.token !== expectedToken) {
+  // routeChanged: ผู้ใช้ย้ายหน้าในเว็บ SPA (เอกสารเดิม token เดิม แต่เนื้อหาเป็นอีกหน้า) — ดู content.js: watchUserNavigation
+  if (res && res.ok && (res.token !== expectedToken || res.routeChanged)) {
     throw new Error(PAGE_CHANGED_MESSAGE);
   }
 }

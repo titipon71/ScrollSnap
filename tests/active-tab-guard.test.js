@@ -370,3 +370,26 @@ test('the 60-second pause timeout after frame 1 opens the preview with that fram
   // tooltip "หยุดชั่วคราว" ถูกคืนค่าเป็นชื่อปกติ
   assert.doesNotMatch(flow.log.titles.at(-1), /หยุดชั่วคราว/);
 });
+
+test('a PING reporting routeChanged (user navigated inside a SPA) stops the capture and keeps earlier frames', async () => {
+  const flow = threeFrameFlow([{ active: true }], (n) => ({ ok: true, token: 'tok-1', routeChanged: n >= 2 }));
+  const result = await flow.run();
+  assert.equal(result.partial, true);
+  assert.match(result.error, PAGE_CHANGED);
+  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
+});
+
+test('a PING cut off because the page went into the back/forward cache is treated as a page change', async () => {
+  const flow = threeFrameFlow([{ active: true }], (n) => {
+    if (n >= 2) {
+      throw new Error('The page keeping the extension port is moved into back/forward cache, so the message channel is closed.');
+    }
+    return { ok: true, token: 'tok-1' };
+  });
+  const result = await flow.run();
+  assert.equal(result.partial, true);
+  assert.match(result.error, PAGE_CHANGED);
+  const saved = flow.calls.stored[0].latestCaptureData;
+  assert.equal(saved.frames.length, 1);
+  assert.match(saved.frames[0].dataUrl, /F1$/);
+});

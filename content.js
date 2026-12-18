@@ -26,6 +26,11 @@
     styleElement: null,
     escListener: null,
     pageHideListener: null,
+    navClickListener: null,
+    popStateListener: null,
+    knownUrl: '', // URL (ไม่นับ #hash) ล่าสุดที่เห็น ใช้แยก popstate ที่ย้ายหน้าจริงออกจากการย้อน #hash
+    navArmedFrom: null, // URL ตอนผู้ใช้คลิกลิงก์ไปหน้าอื่น (null = ยังไม่คลิก)
+    routeChanged: false,
     port: null,
     docToken: null,
     anchorElement: null,
@@ -466,6 +471,63 @@
     captureState.docToken = null;
   }
 
+  function urlWithoutHash(href) {
+    try {
+      const u = new URL(href);
+      u.hash = '';
+      return u.href;
+    } catch (_) {
+      return href || '';
+    }
+  }
+
+  /**
+   * ตรวจการย้ายหน้าภายในเว็บแบบ SPA ที่ผู้ใช้ทำเองระหว่างแคป (คลิกลิงก์ / กด Back-Forward)
+   * เอกสารและ docToken ยังเป็นตัวเดิม และ origin ไม่เปลี่ยน background จึงตรวจเองไม่ได้
+   * แต่ path/query ที่เว็บเปลี่ยนเองด้วย history.pushState ระหว่างเลื่อน (ไม่มีการคลิก) ต้องไม่ถูกนับ
+   */
+  function watchUserNavigation() {
+    captureState.knownUrl = urlWithoutHash(window.location.href);
+    captureState.navArmedFrom = null;
+    captureState.routeChanged = false;
+
+    captureState.navClickListener = (e) => {
+      if (!e || !e.isTrusted || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      const link = e.target && typeof e.target.closest === 'function' ? e.target.closest('a[href]') : null;
+      if (!link || link.hasAttribute('download')) return;
+      const target = (link.getAttribute('target') || '').toLowerCase();
+      if (target && target !== '_self' && target !== '_top' && target !== '_parent') return; // เปิดแท็บใหม่
+      let dest;
+      try {
+        dest = new URL(link.getAttribute('href'), window.location.href);
+      } catch (_) {
+        return;
+      }
+      if (!/^(https?|file):$/.test(dest.protocol)) return; // javascript:, mailto: ฯลฯ
+      const from = urlWithoutHash(window.location.href);
+      if (urlWithoutHash(dest.href) === from) return; // ลิงก์ #anchor ในหน้าเดียวกัน
+      captureState.navArmedFrom = from;
+    };
+    captureState.popStateListener = () => {
+      // pushState ไม่ยิง popstate: มาถึงตรงนี้ได้แค่ตอนผู้ใช้กด Back/Forward
+      if (urlWithoutHash(window.location.href) !== captureState.knownUrl) {
+        captureState.routeChanged = true;
+      }
+    };
+    window.addEventListener('click', captureState.navClickListener, true);
+    window.addEventListener('popstate', captureState.popStateListener);
+  }
+
+  /** ผู้ใช้ย้ายหน้าในเว็บ SPA แล้วหรือยัง (ค่าติดค้างจนจบการแคป) และจด URL ล่าสุดไว้ให้ popstate ใช้เทียบ */
+  function hasRouteChanged() {
+    const current = urlWithoutHash(window.location.href);
+    if (captureState.navArmedFrom !== null && current !== captureState.navArmedFrom) {
+      captureState.routeChanged = true;
+    }
+    if (!captureState.routeChanged) captureState.knownUrl = current;
+    return captureState.routeChanged;
+  }
+
   /**
    * เปิด port ค้างไว้ตลอดการแคป: ถ้า service worker หยุดกลางทาง (crash, ถูกสั่งหยุด, ส่วนขยายถูก reload)
    * Chrome จะตัด port ให้ จึงคืนสภาพหน้าได้เองโดยไม่ต้องรอ RESTORE_PAGE ที่จะไม่มีวันมาถึง
@@ -536,6 +598,7 @@
     // back/forward cache แล้วนำกลับมาเมื่อกด Back จึงต้องคืนสภาพก่อนหน้าถูกซ่อน
     captureState.pageHideListener = abandonCapture;
     window.addEventListener('pagehide', captureState.pageHideListener);
+    watchUserNavigation();
     watchBackground();
 
     // เลื่อนขึ้นไปบนสุด (เฟรมแรก)
@@ -589,6 +652,16 @@
     if (captureState.pageHideListener) {
       window.removeEventListener('pagehide', captureState.pageHideListener);
       captureState.pageHideListener = null;
+    }
+
+    if (captureState.navClickListener) {
+      window.removeEventListener('click', captureState.navClickListener, true);
+      captureState.navClickListener = null;
+    }
+
+    if (captureState.popStateListener) {
+      window.removeEventListener('popstate', captureState.popStateListener);
+      captureState.popStateListener = null;
     }
 
     if (captureState.port) {
@@ -686,6 +759,7 @@
               afterNextFrame(() => {
                 if (isStale()) return;
                 try {
+                  hasRouteChanged(); // จด URL ที่เว็บ pushState ระหว่างเลื่อนครั้งนี้ ให้ popstate เทียบได้ถูก
                   const metrics = getMetrics();
                   sendResponse({ ok: true, metrics });
                 } catch (error) {
@@ -713,7 +787,7 @@
     }
 
     if (message.type === 'PING') {
-      sendResponse({ ok: true, token: captureState.docToken });
+      sendResponse({ ok: true, token: captureState.docToken, routeChanged: hasRouteChanged() });
       return false;
     }
 
