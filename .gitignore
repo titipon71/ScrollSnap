@@ -18,6 +18,7 @@ dist/
 
 # Local code review notes
 /CODE_REVIEW.md
+/CODE_REVIEW-grok-4.7.md
 
 # E2E evidence (tests/e2e)
 /tests/e2e/results/

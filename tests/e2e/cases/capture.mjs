@@ -1,7 +1,9 @@
 // A. การแคปพื้นฐาน และ E. sticky / step / frame cap
 import assert from 'node:assert/strict';
 import { sleep, until } from '../lib/browser.mjs';
-import { FLOAT_RGB, HEADER_RGB } from '../lib/fixtures.mjs';
+import {
+  ARTICLE_HEADER_RGB, BOTTOM_BAR_RGB, FLOAT_RGB, HEADER_RGB, PINNED_COLUMN_RGB, SIDEBAR_RGB
+} from '../lib/fixtures.mjs';
 import { assertRestored, assertSeamless, readStrip } from '../lib/scrollsnap.mjs';
 
 const viewport = (page) => page.eval(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio }));
@@ -41,6 +43,55 @@ async function captureAtDpr(ctx, url, height, dpr, { sidebar = 0, lastRowsUnreac
   assert.ok(Math.abs(pv.width - (vp.w - sidebar) * dpr) <= 1, 'ความกว้างต้องเท่าพื้นที่ที่เห็นจริง × DPR');
   assert.ok(Math.abs(pv.height - height * dpr) <= 1 + lastRowsUnreachable * dpr, `ความสูงภาพ ${pv.height} ต้องเป็น ${height * dpr}`);
 }
+
+/** ช่วงแถวของแต่ละสีตามแนวตั้งที่ x ในภาพผลลัพธ์: [[แถวแรก, จำนวนแถว], ...] */
+function colorRuns(pv, x, rgb) {
+  return pv.page.eval(
+    (x, rgb) => {
+      const c = document.getElementById('resultCanvas');
+      const d = c.getContext('2d').getImageData(x, 0, 1, c.height).data;
+      const runs = [];
+      for (let i = 0, open = false; i < c.height; i++) {
+        const hit = rgb.every((v, k) => d[i * 4 + k] === v);
+        if (hit && !open) runs.push([i, 0]);
+        if (hit) runs.at(-1)[1]++;
+        open = hit;
+      }
+      return runs;
+    },
+    x,
+    rgb
+  );
+}
+
+/** หน้าที่เนื้อหาขยับหรือเปลี่ยนความสูงระหว่างเลื่อน: แถบรหัสต้องต่อสนิทตลอด */
+const layoutCase = (id, title, url, height, { navbar = 0, dpr = 1 } = {}) => ({
+  id,
+  title,
+  launch: { dpr },
+  async run(ctx) {
+    const page = await ctx.browser.open(ctx.server.url(url));
+    await ctx.snap.start(page);
+    const pv = await ctx.snap.preview();
+    await pv.page.screenshot(ctx.shot());
+    const strip = await readStrip(pv, { dpr });
+    ctx.note(`ภาพ ${pv.width}×${pv.height} px, ${pv.frames} เฟรม`);
+    assert.deepEqual(strip.seams, [], 'มีรอยซ้ำ/ขาด [แถวในภาพ, y ก่อนหน้า, y]');
+    assert.ok(Math.abs(strip.foreign - navbar * dpr) <= 1, `แถวที่ไม่ใช่เนื้อหา ${strip.foreign} (navbar สูง ${navbar * dpr})`);
+    assert.deepEqual([strip.first, strip.last], [0, height - 1]);
+    assert.equal(pv.toast, '');
+  }
+});
+
+const feedCase = (id, title, delay) => ({
+  id,
+  title,
+  async run(ctx) {
+    const page = await ctx.browser.open(ctx.server.url(`/feed?delay=${delay}`));
+    // ต้องได้ครบทุกชุดที่โหลดเพิ่ม และต้องไม่มีแถบ "กำลังโหลด" ติดอยู่กลางภาพ
+    await captureAndCheck(ctx, page, 6100);
+  }
+});
 
 export default [
   {
@@ -196,6 +247,62 @@ export default [
     }
   },
   {
+    id: 'A12',
+    title: 'ส่วน sticky ทุกแบบอยู่ตำแหน่งปกติครั้งเดียว (header, แถบข้าง, คอลัมน์ตาราง, แถบล่าง)',
+    async run(ctx) {
+      const page = await ctx.browser.open(ctx.server.url('/stickies'));
+      await ctx.snap.start(page);
+      const pv = await ctx.snap.preview();
+      await pv.page.screenshot(ctx.shot());
+      const [header, side, column, bar] = await Promise.all(
+        [HEADER_RGB, SIDEBAR_RGB, PINNED_COLUMN_RGB, BOTTOM_BAR_RGB].map((rgb) => colorRuns(pv, 150, rgb))
+      );
+      assert.deepEqual({ header, side, column, bar }, {
+        header: [[0, 60]],
+        side: [[60, 300]],
+        column: [[3060, 3000]],
+        bar: [[6060, 50]]
+      });
+      const restored = await page.eval(() => ['hd', 'side', 'bar'].map((id) => document.getElementById(id).style.cssText));
+      assert.deepEqual(restored, ['', '', ''], 'inline style ต้องกลับเป็นเหมือนเดิม');
+    }
+  },
+  {
+    id: 'A13',
+    title: 'scroll container ที่มีเส้นขอบ 10px',
+    async run(ctx) {
+      const page = await ctx.browser.open(ctx.server.url('/inner?border=10'));
+      const vp = await viewport(page);
+      const { pv } = await captureAndCheck(ctx, page, 5000);
+      assert.equal(pv.width, vp.w - 200 - 20, 'ภาพต้องไม่รวมเส้นขอบ');
+    }
+  },
+  {
+    id: 'A13-1.25',
+    title: 'scroll container ที่มีเส้นขอบ ที่ DPR 1.25',
+    launch: { dpr: 1.25 },
+    run: (ctx) => captureAtDpr(ctx, '/inner?border=8', 5000, 1.25, { sidebar: 216, lastRowsUnreachable: 1 })
+  },
+  layoutCase('A14a', 'navbar ยุบเป็น fixed ตอนเลื่อน', '/navbar', 6000, { navbar: 65 }),
+  layoutCase('A14a-1.25', 'navbar ยุบเป็น fixed ตอนเลื่อน ที่ DPR 1.25', '/navbar', 6000, { navbar: 65, dpr: 1.25 }),
+  layoutCase('A14b', 'การ์ดเลื่อนขึ้นตอนปรากฏ', '/reveal', 6000),
+  layoutCase('A14c', 'ท้ายหน้าหดลงระหว่างแคป', '/shrink', 6000),
+  layoutCase('A14d', 'หน้าแบบ scroll-snap', '/snap', 6300),
+  feedCase('A15a', 'infinite scroll', 700),
+  feedCase('A15b', 'infinite scroll ที่โหลดช้า 2 วินาที', 2000),
+  {
+    id: 'A16',
+    title: 'หัวข้อ <header> ในบทความที่อยู่ขอบบนของเฟรมพอดีต้องไม่หาย',
+    async run(ctx) {
+      const page = await ctx.browser.open(ctx.server.url('/article-headers'));
+      await ctx.snap.start(page);
+      const pv = await ctx.snap.preview();
+      const runs = await colorRuns(pv, 500, ARTICLE_HEADER_RGB);
+      assert.equal(runs.length, 100);
+      assert.ok(runs.every(([at, rows], i) => at === i * 40 && rows === 36));
+    }
+  },
+  {
     id: 'E1a',
     title: 'tiny: div เลื่อนได้สูง 40px ในหน้าที่เลื่อนได้',
     async run(ctx) {
@@ -220,7 +327,11 @@ export default [
     title: 'หน้ายาว 40,000 px เพดาน 30,000 px',
     async run(ctx) {
       const page = await ctx.browser.open(ctx.server.url('/strip?h=40000'));
-      await captureAndCheck(ctx, page, 30000, { start: { maxHeight: 30000 } });
+      await ctx.snap.start(page, { maxHeight: 30000 });
+      const pv = await ctx.snap.preview();
+      ctx.note(`toast: ${pv.toast}`);
+      assertSeamless(await readStrip(pv), 30000);
+      assert.match(pv.toast, /ยาวกว่าเพดานความสูง 30,000 px ที่ตั้งไว้ ภาพจึงไม่ครบทั้งหน้า/);
     }
   },
   {

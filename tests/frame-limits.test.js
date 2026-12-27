@@ -32,8 +32,8 @@ test('N7: stops if the visible step shrinks below 50px mid-capture, keeping the 
   const result = await flow.run();
   assert.equal(result.partial, true);
   assert.match(result.error, /เล็กเกินไป/);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
-  assert.match(flow.calls.stored[0].latestCaptureData.truncatedReason, /เล็กเกินไป/);
+  assert.equal(flow.calls.saved[0].frames.length, 1);
+  assert.match(flow.calls.saved[0].truncatedReason, /เล็กเกินไป/);
 });
 
 test('frame cap: stops at 300 frames, keeps them and records truncatedReason', async () => {
@@ -46,7 +46,7 @@ test('frame cap: stops at 300 frames, keeps them and records truncatedReason', a
   const result = await flow.run({ maxHeight: 100000 });
 
   assert.equal(result.ok, true);
-  const data = flow.calls.stored[0].latestCaptureData;
+  const data = flow.calls.saved[0];
   assert.equal(data.frames.length, 300);
   assert.match(data.truncatedReason, /300 เฟรม/);
   assert.equal(flow.calls.captures, 300);
@@ -55,5 +55,5 @@ test('frame cap: stops at 300 frames, keeps them and records truncatedReason', a
 test('a normal short capture has no truncatedReason', async () => {
   const flow = loadCaptureFlow();
   await flow.run();
-  assert.equal(flow.calls.stored[0].latestCaptureData.truncatedReason, null);
+  assert.equal(flow.calls.saved[0].truncatedReason, null);
 });

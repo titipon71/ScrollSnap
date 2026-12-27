@@ -89,6 +89,36 @@ const navigateCase = (id, title, go, query) => ({
   }
 });
 
+/** คลิกเมาส์จริง (isTrusted) ที่ element ของหน้า ?spa=1 หลังได้ 4 เฟรม */
+async function startThenClick(ctx, id, query) {
+  const { page } = await openPair(ctx, `h=9000&spa=1&title=target${query}`);
+  await ctx.snap.start(page);
+  await ctx.snap.waitFrames(4);
+  const x = await page.eval((id) => document.getElementById(id).getBoundingClientRect().left + 40, id);
+  await page.eval(() => addEventListener('click', (e) => (window.__clicked = e.target.id), true));
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, x, y: 300, button: 'left', clickCount: 1 });
+  }
+  assert.equal(await page.eval('window.__clicked'), id, 'คลิกไม่โดนเป้าหมาย');
+  return page;
+}
+
+async function resizeWindow({ browser }, page, bounds) {
+  const { windowId } = await browser.send('Browser.getWindowForTarget', { targetId: page.targetId });
+  await browser.send('Browser.setWindowBounds', { windowId, bounds });
+}
+
+const spaNavigateCase = (id, title, target, query = '') => ({
+  id,
+  title: `ย้ายหน้าในเว็บ SPA: ${title}`,
+  async run(ctx) {
+    const page = await startThenClick(ctx, target, query);
+    await expectPartial(ctx, /หน้าเว็บเปลี่ยนไประหว่างแคป/);
+    await ctx.browser.activate(page);
+    await assertRestored(page, await page.eval('Math.round(scrollY)'));
+  }
+});
+
 export default [
   {
     id: 'B1',
@@ -246,6 +276,122 @@ export default [
       const pv = await ctx.snap.preview();
       assert.match(await page.eval('location.pathname'), /^\/pushed\//, 'หน้าทดสอบต้องเปลี่ยน path จริง');
       assert.equal(pv.toast, '');
+      assertSeamless(await readStrip(pv), 9000);
+    }
+  },
+  {
+    id: 'B9',
+    title: 'คลิกลิงก์ที่ไม่ได้ย้ายหน้า บนเว็บที่ pushState ตอนเลื่อน: แคปต่อจนจบ',
+    async run(ctx) {
+      const page = await startThenClick(ctx, 'menu', '&push=1');
+      const pv = await ctx.snap.preview();
+      assert.match(await page.eval('location.pathname'), /^\/pushed\//, 'หน้าทดสอบต้องเปลี่ยน path จริง');
+      assert.equal(pv.toast, '');
+      assertSeamless(await readStrip(pv), 9000);
+    }
+  },
+  {
+    id: 'B9b',
+    title: 'คลิกที่ว่างก่อนเว็บเปลี่ยน URL เองครั้งแรก: แคปต่อจนจบ',
+    async run(ctx) {
+      const { page } = await openPair(ctx, 'h=9000&text=1&replaceat=2700&title=target');
+      await ctx.snap.start(page);
+      await ctx.snap.waitFrames(3); // เฟรมถัดไปเลื่อนไป ~2,110 px และเฟรมต่อจากนั้นจึงเกิน 2,700 px
+      await sleep(150);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.send('Input.dispatchMouseEvent', { type, x: 500, y: 300, button: 'left', clickCount: 1 });
+      }
+      const pv = await ctx.snap.preview();
+      assert.equal(await page.eval('location.pathname'), '/part-2', 'หน้าทดสอบต้องเปลี่ยน path จริง');
+      assert.equal(pv.toast, '');
+      assertSeamless(await readStrip(pv), 9000);
+    }
+  },
+  spaNavigateCase('B10a', 'ลิงก์', 'link'),
+  spaNavigateCase('B10b', 'ลิงก์ บนเว็บที่ pushState ตอนเลื่อน', 'link', '&push=1'),
+  spaNavigateCase('B10c', 'ปุ่ม', 'button'),
+  spaNavigateCase('B10d', 'ปุ่ม บนเว็บที่ pushState ตอนเลื่อน', 'button', '&push=1'),
+  spaNavigateCase('B10e', 'ปุ่มที่โหลดข้อมูลก่อนเปลี่ยน URL', 'slow-button'),
+  spaNavigateCase('B10f', 'ปุ่มที่เลื่อนกลับบนสุดด้วย', 'top-button'),
+  spaNavigateCase('B10g', 'ลิงก์ที่ถูกพาไป URL อื่น บนเว็บที่ pushState ตอนเลื่อน', 'redirect', '&push=1&text=1'),
+  spaNavigateCase('B10h', 'ลิงก์ที่ router เติม / ท้าย บนเว็บที่ pushState ตอนเลื่อน', 'slash', '&push=1'),
+  spaNavigateCase('B10i', 'ปุ่มที่โหลดข้อมูลก่อน บนเว็บที่ pushState ตอนเลื่อน', 'slow-button', '&push=1&text=1'),
+  {
+    id: 'B11a',
+    title: 'ความสูงหน้าต่างเปลี่ยนระหว่างแคป: ภาพยังต่อสนิทจนจบ',
+    async run(ctx) {
+      const { page } = await openPair(ctx, 'h=9000&title=target');
+      await ctx.snap.start(page);
+      for (const [frames, height] of [[3, 680], [6, 840]]) {
+        await ctx.snap.waitFrames(frames);
+        await resizeWindow(ctx, page, { height });
+      }
+      const pv = await ctx.snap.preview();
+      ctx.note(`${pv.frames} เฟรม`);
+      assert.equal(pv.toast, '');
+      assertSeamless(await readStrip(pv), 9000);
+    }
+  },
+  {
+    id: 'B11b',
+    title: 'ความกว้างหน้าต่างเปลี่ยนระหว่างแคป: หยุดพร้อมบอกสาเหตุ',
+    async run(ctx) {
+      const { page } = await openPair(ctx);
+      await ctx.snap.start(page);
+      await ctx.snap.waitFrames(4);
+      await resizeWindow(ctx, page, { width: 850 });
+      await expectPartial(ctx, /ขนาดหน้าต่างหรือการซูมเปลี่ยนไประหว่างแคป/);
+    }
+  },
+  {
+    id: 'B11c',
+    title: 'ย่อหน้าต่างแล้วเปิดกลับ: แคปต่อจนจบ',
+    async run(ctx) {
+      const { page } = await openPair(ctx, 'h=9000&title=target');
+      await ctx.snap.start(page);
+      await ctx.snap.waitFrames(4);
+      await resizeWindow(ctx, page, { windowState: 'minimized' });
+      await ctx.snap.waitBadge(isPaused);
+      await sleep(1500);
+      await resizeWindow(ctx, page, { windowState: 'normal' });
+      const pv = await ctx.snap.preview();
+      assert.equal(pv.toast, '');
+      assertSeamless(await readStrip(pv), 9000);
+    }
+  },
+  {
+    id: 'B12',
+    title: 'สลับไปแท็บอื่นแล้วกลับมาทันระหว่างแคปเฟรมเดียว: ไม่มีภาพแท็บอื่นปน',
+    async run(ctx) {
+      const { snap, browser } = ctx;
+      const { other, page } = await openPair(ctx, 'h=9000&title=target');
+      await browser.activate(other);
+      const popup = await snap.openPopup(other); // แท็บอื่นต้องเคยได้สิทธิ์ activeTab จึงจะแคปติดได้
+      popup.eval(() => window.close()).catch(() => {});
+      await browser.activate(page);
+      await until(async () => !(await snap.popupOpen()), { what: 'popup ของแท็บอื่นปิด' });
+      // บังคับจังหวะ: ระหว่างแคปเฟรมที่ 3 แท็บอื่นแสดงอยู่ แล้วกลับมาก่อนตรวจซ้ำ
+      await snap.sw.eval(async () => {
+        const tabs = await chrome.tabs.query({});
+        const target = tabs.find((t) => t.active);
+        const other = tabs.find((t) => t.index === target.index - 1);
+        const capture = captureTabImage;
+        let n = 0;
+        globalThis.__swapped = 0;
+        captureTabImage = async (windowId) => {
+          if (++n !== 3) return capture(windowId);
+          await chrome.tabs.update(other.id, { active: true });
+          await new Promise((r) => setTimeout(r, 200));
+          const image = await capture(windowId);
+          await chrome.tabs.update(target.id, { active: true });
+          await new Promise((r) => setTimeout(r, 50));
+          globalThis.__swapped++;
+          return image;
+        };
+      });
+      await snap.start(page);
+      const pv = await snap.preview();
+      assert.equal(await snap.sw.eval('__swapped'), 1, 'ตัวทดสอบไม่ได้สลับแท็บ');
       assertSeamless(await readStrip(pv), 9000);
     }
   }

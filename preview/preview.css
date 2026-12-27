@@ -81,6 +81,12 @@ body {
   transition: all 0.15s ease;
 }
 
+button:disabled,
+.pdf-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .primary-btn {
   background: linear-gradient(135deg, #4f46e5, #2563eb);
   color: #ffffff;
@@ -159,8 +165,17 @@ body {
   align-items: center;
 }
 
+/* ลอยใต้แถบบน ไม่กินที่ในหน้า ภาพจึงไม่ขยับตอนข้อความขึ้นหรือหาย (สำคัญตอนกำลังลากกรอบ Crop) */
 .status-banner {
-  margin-bottom: 16px;
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(760px, 92vw);
+  white-space: pre-line;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   padding: 10px 16px;
   border-radius: 8px;
   background: #1e293b;
@@ -178,6 +193,11 @@ body {
   overflow: hidden;
   max-width: 100%;
   user-select: none;
+}
+
+.canvas-stage {
+  position: relative;
+  width: fit-content;
 }
 
 .canvas-wrapper.fit-width canvas {

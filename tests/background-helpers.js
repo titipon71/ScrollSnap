@@ -5,6 +5,19 @@ const vm = require('node:vm');
 
 const backgroundSource = fs.readFileSync(path.resolve(__dirname, '..', 'background.js'), 'utf8');
 
+/** chrome.storage.local จำลอง: onSave ถูกเรียกพร้อมข้อมูลการแคปทุกครั้งที่บันทึกให้หน้า Preview (key capture:<id>) */
+function memoryStorage(onSave = () => {}, data = {}) {
+  return {
+    data,
+    get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in data).map((k) => [k, data[k]])),
+    set: async (items) => {
+      Object.assign(data, items);
+      for (const [key, value] of Object.entries(items)) if (key.startsWith('capture:')) onSave(value, key);
+    },
+    remove: async (keys) => { for (const k of [].concat(keys)) delete data[k]; }
+  };
+}
+
 function loadBackground(overrides = {}) {
   const log = { badgeText: [], titles: [], sent: [], captures: 0 };
   const listeners = {};
@@ -22,7 +35,7 @@ function loadBackground(overrides = {}) {
       setTitle: async ({ title }) => { log.titles.push(title); }
     },
     commands: { onCommand: { addListener(l) { listeners.command = l; } } },
-    storage: { local: { get: async () => ({}), set: async () => {} } },
+    storage: { local: memoryStorage() },
     scripting: { executeScript: async () => {} },
     tabs: {
       query: (q, cb) => (cb ? cb([]) : Promise.resolve([])),
@@ -88,7 +101,7 @@ function loadBackground(overrides = {}) {
 const NO_RESPONSE = Symbol('no-response');
 
 function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {} } = {}) {
-  const calls = { messages: [], stored: [], created: [], captures: 0 };
+  const calls = { messages: [], saved: [], created: [], captures: 0 };
   const state = { scrollTop: 0 };
   const baseInfo = {
     targetType: 'window', rawScrollTop: 0, scrollTop: 0, collapseOffset: 0,
@@ -118,7 +131,7 @@ function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {
       captureVisibleTab(_w, _o, cb) { calls.captures += 1; cb(`data:image/png;base64,F${calls.captures}`); },
       get: async () => ({ id: 1, active: true, url: 'https://example.com/' })
     },
-    storage: { local: { get: async () => ({}), set: async (o) => { calls.stored.push(o); } } },
+    storage: { local: memoryStorage((capture) => calls.saved.push(capture)) },
     ...chromeOverrides
   };
   harness = loadBackground(chrome);
@@ -143,4 +156,4 @@ function loadCaptureFlow({ info = {}, script = {}, tab = {}, chromeOverrides = {
   return harness;
 }
 
-module.exports = { loadBackground, loadCaptureFlow, NO_RESPONSE };
+module.exports = { loadBackground, loadCaptureFlow, memoryStorage, NO_RESPONSE };

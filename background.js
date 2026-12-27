@@ -20,6 +20,9 @@ let startInFlight = false;
 const CAPTURE_INTERVAL_MS = 520;
 const MAX_FRAMES = 300; // เพดานจำนวนเฟรมต่อการแคป ป้องกัน loop ยาว/หน่วยความจำบวม
 const MIN_STEP_HEIGHT = 50; // px ต่ำสุดของความสูงต่อเฟรม
+const MIN_GROWTH = 50; // px ที่หน้าต้องยาวขึ้นจึงนับว่าเว็บโหลดเนื้อหาเพิ่ม (ไม่ใช่แค่ขยับเล็กน้อย)
+const GROWTH_POLL_MS = 200;
+const MAX_STALLS = 5; // จำนวนครั้งติดกันที่ยอมให้หน้ายาวขึ้นหรือเปลี่ยนขนาดโดยยังเลื่อนไปเฟรมใหม่ไม่ได้
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -136,6 +139,7 @@ function urlWithoutHash(url) {
 }
 
 const PAGE_CHANGED_MESSAGE = 'หน้าเว็บเปลี่ยนไประหว่างแคป จึงหยุดแคป';
+const WINDOW_CHANGED_MESSAGE = 'ขนาดหน้าต่างหรือการซูมเปลี่ยนไประหว่างแคป จึงหยุดแคป';
 const PDF_VIEWER_MESSAGE =
   'หน้า PDF แคปได้เฉพาะส่วนที่เห็นบนจอ หากต้องการทั้งไฟล์ ให้ใช้ปุ่มดาวน์โหลดหรือพิมพ์ของตัวแสดง PDF';
 const PING_TIMEOUT_MS = 2000;
@@ -144,7 +148,7 @@ const PING_TIMEOUT_MS = 2000;
  * URL ระหว่างแคปยังเป็น "หน้าเดิม" หรือไม่
  * - http(s): เทียบแค่ origin เพราะหลายเว็บเปลี่ยน path/query ด้วย history.pushState ระหว่างเลื่อน
  *   (การย้ายหน้าจริงภายใน origin เดียวกันตรวจด้วย PING + docToken ใน assertSameDocument แทน
- *   ส่วนการย้ายหน้าในเว็บ SPA ที่ผู้ใช้คลิกเอง content.js ตอบมาใน PING เป็น routeChanged)
+ *   ส่วนการย้ายหน้าในเว็บ SPA ที่ผู้ใช้ทำเอง content.js ตอบมาใน PING และ SCROLL_TO เป็น routeChanged)
  * - scheme อื่น เช่น file: (origin เป็น "null" ทุกไฟล์): เทียบ URL เต็มโดยไม่นับ #hash เหมือนเดิม
  */
 function isSameDocumentUrl(current, start) {
@@ -162,6 +166,7 @@ function isSameDocumentUrl(current, start) {
  * ตรวจว่า content script ที่เตรียมหน้าไว้ยังอยู่ (ยังเป็นเอกสารเดิม)
  * ถ้าหน้าถูกโหลดใหม่/ย้ายหน้า content script จะหายไป → "Receiving end does not exist"
  * timeout หรือ error อื่นไม่ถือเป็นหลักฐานว่าย้ายหน้า (หน้าอาจแค่ช้า) จึงปล่อยผ่าน
+ * คืนคำตอบของ PING (undefined ถ้าไม่ได้คำตอบ)
  */
 async function assertSameDocument(tabId, expectedToken) {
   let res;
@@ -172,12 +177,18 @@ async function assertSameDocument(tabId, expectedToken) {
     if (/Receiving end does not exist|Could not establish connection|back\/forward cache/i.test((err && err.message) || '')) {
       throw new Error(PAGE_CHANGED_MESSAGE);
     }
-    return;
+    return undefined;
   }
   // routeChanged: ผู้ใช้ย้ายหน้าในเว็บ SPA (เอกสารเดิม token เดิม แต่เนื้อหาเป็นอีกหน้า) — ดู content.js: watchUserNavigation
   if (res && res.ok && (res.token !== expectedToken || res.routeChanged)) {
     throw new Error(PAGE_CHANGED_MESSAGE);
   }
+  return res;
+}
+
+/** ความกว้างหรือ DPR เปลี่ยน = หน้าเว็บจัดหน้าใหม่ เนื้อหาไม่อยู่ตำแหน่งเดียวกับเฟรมก่อนหน้าแล้ว */
+function isReflowed(size, startSize) {
+  return Boolean(size && startSize) && (size.width !== startSize.width || size.dpr !== startSize.dpr);
 }
 
 /** error ชั่วคราวระหว่างผู้ใช้ลากแท็บ/สร้างหน้าต่างใหม่ — ถือว่า "ยังไม่พร้อม" ไม่ใช่ error ร้ายแรง */
@@ -280,10 +291,11 @@ async function ensureTargetTabActive(tabId, startUrl) {
 
 /**
  * แคป 1 เฟรมโดยรับประกันว่ามาจากแท็บเป้าหมาย: ตรวจก่อนแคป และตรวจซ้ำหลังแคป
- * - ถ้าระหว่างแคปผู้ใช้สลับแท็บ จะทิ้งภาพนั้นแล้วเข้าสู่โหมดหยุดรอ
+ * - ถ้าระหว่างแคปผู้ใช้สลับแท็บ จะทิ้งภาพนั้นแล้วเข้าสู่โหมดหยุดรอ (รวมถึงสลับไปแล้วกลับมาทันก่อนแคปเสร็จ:
+ *   onActivated/onFocusChanged ตั้ง inactiveSince ไว้ และจะถูกล้างใน ensureTargetTabActive เท่านั้น)
  * - ถ้า captureVisibleTab ล้มเหลวเพราะแท็บเพิ่งถูกสลับ (เช่น แท็บใหม่เป็นหน้า chrome://newtab
  *   ที่แคปไม่ได้) ให้ถือเป็นการหยุดรอ ไม่ใช่ error ร้ายแรง
- * คืน null เมื่อผู้ใช้สั่งหยุด
+ * คืน { dataUrl, windowSize } (windowSize = ขนาดหน้าต่างตอนแคป) หรือ null เมื่อผู้ใช้สั่งหยุด
  */
 async function captureFrameFromTargetTab(tabId, startUrl, docToken) {
   while (!currentSession.stopRequested) {
@@ -303,13 +315,15 @@ async function captureFrameFromTargetTab(tabId, startUrl, docToken) {
     }
 
     const after = await getTargetTabState(tabId);
-    if (after.visible && after.tab && after.tab.windowId === tab.windowId) {
-      // ภาพนี้ต้องมาจากเอกสารเดิม (ไม่ใช่หน้าใหม่ใน origin เดียวกันที่โหลดมาแทน) มิฉะนั้นทิ้งเฟรมนี้
-      await assertSameDocument(tabId, docToken);
-      return dataUrl;
+    if (!after.visible || !after.tab || after.tab.windowId !== tab.windowId) {
+      // สลับแท็บ/ย้ายหน้าต่างระหว่างแคป → ทิ้งเฟรมนี้ แล้วหยุดรอ
+      await markPaused();
+      continue;
     }
-    // สลับแท็บ/ย้ายหน้าต่างระหว่างแคป → ทิ้งเฟรมนี้ แล้วหยุดรอ
-    await markPaused();
+    // ภาพนี้ต้องมาจากเอกสารเดิม (ไม่ใช่หน้าใหม่ใน origin เดียวกันที่โหลดมาแทน) มิฉะนั้นทิ้งเฟรมนี้
+    const page = await assertSameDocument(tabId, docToken);
+    if (currentSession.inactiveSince != null) continue; // สลับไปแล้วกลับมา: ภาพอาจเป็นของแท็บอื่น
+    return { dataUrl, windowSize: page && page.windowSize };
   }
   return null;
 }
@@ -330,8 +344,8 @@ async function scrollTargetTab(tabId, startUrl, docToken, payload) {
         if (!tab) return null;
         continue;
       }
-      // หน้าถูกแทนที่ระหว่างรอคำตอบ → แจ้งว่า "หน้าเว็บเปลี่ยนไป" แทน "ไม่ตอบสนอง"
-      if (/message (port|channel) closed/i.test(err.message)) {
+      // หน้าถูกแทนที่ก่อนส่งหรือระหว่างรอคำตอบ → แจ้งว่า "หน้าเว็บเปลี่ยนไป" แทน "ไม่ตอบสนอง"
+      if (/message (port|channel) closed|Receiving end does not exist/i.test(err.message)) {
         await assertSameDocument(tabId, docToken);
       }
       throw err;
@@ -369,6 +383,7 @@ chrome.windows?.onFocusChanged?.addListener((windowId) => {
 });
 
 chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
+  pruneCaptures(tabId); // อาจเป็นแท็บ Preview ที่ถูกปิดก่อนต่อภาพเสร็จ
   if (currentSession.isCapturing && tabId === currentSession.tabId) {
     currentSession.tabRemoved = true;
     return;
@@ -725,31 +740,102 @@ async function startFullPageCapture(tab, options = {}, onStarted = () => {}, met
   return runCaptureSession(tab, options, onStarted, meta);
 }
 
+// ---------------------------------------------------------------------------
+// ข้อมูลเฟรมที่ส่งให้หน้า Preview
+//
+// แต่ละการแคปมี key ของตัวเอง (capture:<id>) และส่ง id ไปใน URL ของแท็บ Preview: Preview ของครั้งก่อนที่ยังต่อภาพ
+// ไม่เสร็จจึงไม่ไปอ่านหรือลบข้อมูลของครั้งใหม่ หน้า Preview ลบ key ของตัวเองเมื่อต่อภาพจบ
+// ถ้าแท็บถูกปิดก่อนหน้านั้น (หรือเบราว์เซอร์ปิด) pruneCaptures จะลบให้ ภาพหน้าจอจึงไม่ค้างอยู่ในเครื่อง
+// ---------------------------------------------------------------------------
+const CAPTURE_KEY_PREFIX = 'capture:'; // ต้องตรงกับ preview.js
+const CAPTURE_INDEX_KEY = 'captureKeys'; // รายชื่อ key ที่อาจยังอยู่ (อ่านทั้ง storage เพื่อหาเองจะโหลดภาพทั้งหมดเข้าหน่วยความจำ)
+const LEGACY_CAPTURE_KEY = 'latestCaptureData'; // key เดียวที่เวอร์ชันก่อนใช้
+let captureStoreQueue = Promise.resolve();
+
+/** งานที่แก้รายชื่อ key ต้องทำทีละงาน มิฉะนั้นจะเขียนทับกัน */
+function queueCaptureStore(task) {
+  const run = captureStoreQueue.then(task);
+  captureStoreQueue = run.catch(() => {});
+  return run;
+}
+
+async function readCaptureKeys() {
+  const stored = await chrome.storage.local.get(CAPTURE_INDEX_KEY);
+  return (stored && stored[CAPTURE_INDEX_KEY]) || [];
+}
+
+/** ลบข้อมูลการแคปที่ไม่มีแท็บ Preview เปิดอยู่แล้ว (closedTabId = แท็บที่เพิ่งถูกปิด) */
+function pruneCaptures(closedTabId = null) {
+  return queueCaptureStore(async () => {
+    const keys = await readCaptureKeys();
+    if (keys.length === 0) return;
+    const tabs = await chrome.tabs.query({});
+    const openUrls = tabs.filter((tab) => tab.id !== closedTabId).map((tab) => tab.url || tab.pendingUrl || '');
+    const isOpen = (key) => openUrls.some((url) => url === previewUrl(key));
+    const unused = keys.filter((key) => !isOpen(key));
+    if (unused.length === 0) return;
+    await chrome.storage.local.remove(unused);
+    await chrome.storage.local.set({ [CAPTURE_INDEX_KEY]: keys.filter(isOpen) });
+  }).catch((err) => console.warn('ไม่สามารถล้างข้อมูลการแคปเก่าได้', err));
+}
+
+function previewUrl(key) {
+  return chrome.runtime.getURL(`preview/preview.html?capture=${key.slice(CAPTURE_KEY_PREFIX.length)}`);
+}
+
 /**
  * บันทึกเฟรมลง chrome.storage.local แล้วเปิดแท็บ Preview (ใช้ทั้งตอนแคปครบและตอนล้มกลางทาง)
+ * metrics = ค่าที่วัดตอนแคปเฟรมแรก (หน้า Preview หาอัตราส่วนภาพต่อหน้าเว็บจากเฟรมแรก)
  */
 async function saveAndOpenPreview({ pageTitle, pageUrl, metrics, truncatedReason, frames }) {
-  await chrome.storage.local.set({
-    latestCaptureData: {
-      createdAt: Date.now(),
-      pageTitle,
-      pageUrl,
-      targetType: metrics.targetType,
-      viewportWidth: metrics.viewportWidth,
-      viewportHeight: metrics.viewportHeight,
-      dpr: metrics.dpr,
-      truncatedReason,
-      frames
+  const key = `${CAPTURE_KEY_PREFIX}${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  await queueCaptureStore(async () => {
+    const keys = await readCaptureKeys();
+    await chrome.storage.local.set({
+      [CAPTURE_INDEX_KEY]: [...keys, key],
+      [key]: {
+        createdAt: Date.now(),
+        pageTitle,
+        pageUrl,
+        targetType: metrics.targetType,
+        viewportWidth: metrics.viewportWidth,
+        viewportHeight: metrics.viewportHeight,
+        dpr: metrics.dpr,
+        truncatedReason,
+        frames
+      }
+    });
+    try {
+      await chrome.tabs.create({ url: previewUrl(key) });
+    } catch (err) {
+      await chrome.storage.local.remove(key);
+      throw err;
     }
-  });
-
-  await chrome.tabs.create({
-    url: chrome.runtime.getURL('preview/preview.html')
   });
 
   setTimeout(async () => {
     if (!currentSession.isCapturing && !(await loadPendingError())) updateBadge('');
   }, 1500);
+}
+
+/**
+ * ถึงท้ายหน้าแล้ว: เว็บแบบ infinite scroll อาจกำลังโหลดเนื้อหาเพิ่ม รอดูว่าหน้ายาวขึ้นหรือไม่
+ * (content.js เป็นคนบอกว่าควรรอต่อไหม: หน้าที่ไม่มีปฏิกิริยาใดหลังเลื่อนจะรอไม่เกิน ~1 วินาที)
+ */
+async function hasMoreContent(tabId, totalHeight) {
+  while (!currentSession.stopRequested) {
+    let res;
+    try {
+      res = await sendToTab(tabId, { type: 'MEASURE' }, PING_TIMEOUT_MS);
+    } catch (_) {
+      return false; // แท็บถูกปิด/ย้ายหน้า/ไม่ตอบ: ได้ภาพครบเท่าที่หน้าเคยมีแล้ว
+    }
+    if (!res || !res.ok) return false;
+    if (res.totalHeight >= totalHeight + MIN_GROWTH) return true;
+    if (!res.mayStillGrow) return false;
+    await sleep(GROWTH_POLL_MS);
+  }
+  return false;
 }
 
 /**
@@ -764,6 +850,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
   // อยู่นอก try เพื่อให้ catch ใช้เฟรมที่แคปได้แล้วเปิด Preview ได้เมื่อแคปล้มกลางทาง
   const frames = [];
   let metrics = null;
+  let firstFrameMetrics = null;
   let pageTitle = '';
   let pageUrl = '';
   try {
@@ -798,30 +885,72 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     // รอให้หน้าเว็บเลื่อนขึ้นบนสุดและแสดงผลนิ่งก่อนแคปเฟรมแรก
     await sleep(350);
 
+    const startSize = metrics.windowSize;
     let currentScrollTop = metrics.scrollTop;
-    let capturedLogicalHeight = 0;
+    let retakeLastFrame = false;
+    let stalls = 0;
+
+    /** เลื่อนไป targetY (พร้อมจัดการ Sticky/Fixed) แล้ววัดใหม่ คืน false เมื่อผู้ใช้สั่งหยุดหรือหน้าไม่ได้ให้ค่ากลับมา */
+    const scrollTo = async (targetY) => {
+      const scrollRes = await scrollTargetTab(tab.id, tab.url, docToken, {
+        type: 'SCROLL_TO',
+        targetY,
+        hideFixed: hideSticky
+      });
+      if (scrollRes === null) return false; // ผู้ใช้สั่งหยุดระหว่างรอ
+      if (scrollRes?.routeChanged) throw new Error(PAGE_CHANGED_MESSAGE);
+      if (!scrollRes || !scrollRes.ok) {
+        if (scrollRes?.error) throw new Error(scrollRes.error);
+        return false;
+      }
+      metrics = scrollRes.metrics;
+      if (metrics.stepHeight < MIN_STEP_HEIGHT) {
+        throw new Error(`พื้นที่เลื่อนที่มองเห็นเล็กเกินไป (${Math.round(metrics.stepHeight)} px) ไม่สามารถแคปได้`);
+      }
+      return true;
+    };
+
+    // หน่วงระหว่างเฟรมเพื่อให้หน้าเว็บแสดงผลและ Lazy-load เสร็จ
+    const settle = async (frameStartTime) => {
+      const elapsed = Date.now() - frameStartTime;
+      await sleep(Math.max(250, CAPTURE_INTERVAL_MS - elapsed));
+    };
 
     while (!currentSession.stopRequested) {
       const frameStartTime = Date.now();
 
       // แคปภาพหน้าจอปัจจุบัน (รอ/ตรวจว่าแท็บเป้าหมายยังแสดงอยู่ก่อนทุกเฟรม)
-      const dataUrl = await captureFrameFromTargetTab(tab.id, tab.url, docToken);
-      if (dataUrl === null) break; // ผู้ใช้สั่งหยุดระหว่างรอ
+      const shot = await captureFrameFromTargetTab(tab.id, tab.url, docToken);
+      if (shot === null) break; // ผู้ใช้สั่งหยุดระหว่างรอ
 
-      // คำนวณว่าเฟรมนี้เป็นเฟรมแรก หรือเลื่อนต่อมาเท่าไหร่
-      const isFirstFrame = frames.length === 0;
-      const stepHeight = metrics.stepHeight;
+      if (isReflowed(shot.windowSize, startSize)) throw new Error(WINDOW_CHANGED_MESSAGE);
+      if (shot.windowSize && metrics.windowSize && shot.windowSize.height !== metrics.windowSize.height) {
+        // ความสูงหน้าต่างเปลี่ยนหลังวัดครั้งล่าสุด: ภาพนี้มีจำนวนแถวไม่ตรงกับที่วัดไว้ ต้องวัดใหม่แล้วแคปซ้ำ
+        if (++stalls > MAX_STALLS) throw new Error(WINDOW_CHANGED_MESSAGE);
+        if (!(await scrollTo(currentScrollTop))) break;
+        currentScrollTop = metrics.scrollTop;
+        await settle(frameStartTime);
+        continue;
+      }
 
-      frames.push({
-        dataUrl,
+      const frame = {
+        dataUrl: shot.dataUrl,
         scrollTop: currentScrollTop,
         cropRect: metrics.cropRect,
         dpr: metrics.dpr,
-        isFirstFrame
-      });
+        isFirstFrame: frames.length === 0 || (retakeLastFrame && frames.length === 1)
+      };
+      if (retakeLastFrame) {
+        frames[frames.length - 1] = frame;
+        retakeLastFrame = false;
+      } else {
+        frames.push(frame);
+      }
+      if (frames.length === 1) firstFrameMetrics = metrics;
 
       currentSession.frameCount = frames.length;
-      capturedLogicalHeight = currentScrollTop + stepHeight;
+      const stepHeight = metrics.stepHeight;
+      const capturedLogicalHeight = currentScrollTop + stepHeight;
 
       // คำนวณเปอร์เซ็นต์ความคืบหน้าเทียบกับความสูงเป้าหมาย
       const effectiveTotalHeight = Math.min(metrics.totalHeight, maxHeightLimit);
@@ -836,58 +965,40 @@ async function runCaptureSession(tab, options, onStarted, meta) {
         frameCount: frames.length
       }).catch(() => {});
 
-      // ตรวจสอบว่าถึงจุดสิ้นสุดหรือถึงเพดานความสูงสูงสุดแล้วหรือยัง
-      if (capturedLogicalHeight >= effectiveTotalHeight - 2) {
-        break;
-      }
-
-      if (frames.length >= MAX_FRAMES) {
-        truncatedReason = `ถึงเพดาน ${MAX_FRAMES} เฟรม ภาพจึงไม่ครบทั้งหน้า`;
-        break;
-      }
-
-      // คำนวณระยะเลื่อนถัดไป
-      const nextTargetY = Math.min(
-        currentScrollTop + stepHeight,
-        effectiveTotalHeight - stepHeight
-      );
-
-      if (nextTargetY <= currentScrollTop + 1) {
-        break;
-      }
-
-      // สั่งเลื่อนหน้าจอไปยังเฟรมถัดไป (พร้อมซ่อน Sticky/Fixed ตั้งแต่เฟรมที่ 2)
-      const scrollRes = await scrollTargetTab(tab.id, tab.url, docToken, {
-        type: 'SCROLL_TO',
-        targetY: nextTargetY,
-        hideFixed: hideSticky
-      });
-      if (scrollRes === null) break; // ผู้ใช้สั่งหยุดระหว่างรอ
-
-      if (!scrollRes || !scrollRes.ok) {
-        if (scrollRes?.error) {
-          throw new Error(scrollRes.error);
+      // ถึงเพดานความสูงที่ผู้ใช้ตั้งไว้
+      if (capturedLogicalHeight >= maxHeightLimit - 2) {
+        if (metrics.totalHeight > maxHeightLimit + 2) {
+          truncatedReason ??= `หน้าเว็บยาวกว่าเพดานความสูง ${maxHeightLimit.toLocaleString('en-US')} px ที่ตั้งไว้ ภาพจึงไม่ครบทั้งหน้า`;
         }
         break;
       }
 
-      metrics = scrollRes.metrics;
-      if (metrics.stepHeight < MIN_STEP_HEIGHT) {
-        throw new Error(`พื้นที่เลื่อนที่มองเห็นเล็กเกินไป (${Math.round(metrics.stepHeight)} px) ไม่สามารถแคปได้`);
+      if (capturedLogicalHeight < effectiveTotalHeight - 2) {
+        if (frames.length >= MAX_FRAMES) {
+          truncatedReason = `ถึงเพดาน ${MAX_FRAMES} เฟรม ภาพจึงไม่ครบทั้งหน้า`;
+          break;
+        }
+
+        // เลื่อนหน้าจอไปยังเฟรมถัดไป ถ้าสั่งเลื่อนแล้วแต่หน้าเว็บไม่ขยับลงอีก แปลว่าสุดหน้าเว็บแล้ว
+        const nextTargetY = Math.min(currentScrollTop + stepHeight, effectiveTotalHeight - stepHeight);
+        if (nextTargetY > currentScrollTop + 1) {
+          if (!(await scrollTo(nextTargetY))) break;
+          if (metrics.scrollTop > currentScrollTop + 1) {
+            currentScrollTop = metrics.scrollTop;
+            stalls = 0;
+            await settle(frameStartTime);
+            continue;
+          }
+        }
       }
-      const actualNewScrollTop = metrics.scrollTop;
 
-      // ถ้าสั่งเลื่อนแล้วแต่หน้าเว็บไม่ขยับลงอีก แปลว่าสุดหน้าเว็บแล้ว
-      if (actualNewScrollTop <= currentScrollTop + 1) {
-        break;
-      }
-
-      currentScrollTop = actualNewScrollTop;
-
-      // หน่วงระหว่างเฟรมเพื่อให้หน้าเว็บแสดงผลและ Lazy-load เสร็จ
-      const elapsed = Date.now() - frameStartTime;
-      const waitTime = Math.max(250, CAPTURE_INTERVAL_MS - elapsed);
-      await sleep(waitTime);
+      // สุดหน้าแล้ว: ถ้าเว็บโหลดเนื้อหาเพิ่มให้แคปเฟรมนี้ใหม่ก่อนไปต่อ เพราะท้ายเฟรมอาจเป็นวงกลมหมุนที่ถูกแทนด้วยเนื้อหาจริงแล้ว
+      if (frames.length === 1 && currentScrollTop === 0) break; // หน้าสั้นที่ไม่ได้เลื่อนเลย
+      if (++stalls > MAX_STALLS || !(await hasMoreContent(tab.id, metrics.totalHeight))) break;
+      if (!(await scrollTo(currentScrollTop))) break;
+      currentScrollTop = metrics.scrollTop;
+      retakeLastFrame = true;
+      await settle(frameStartTime);
     }
 
     // จบการแคปเฟรมแล้ว: การสลับแท็บหลังจากนี้ (รวมถึงแท็บ Preview ที่เราเปิดเอง) ต้องไม่ขึ้น ⏸
@@ -923,7 +1034,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
     } catch (_) {}
 
     // 4. บันทึกข้อมูลเฟรมภาพลง chrome.storage.local แล้วเปิดแท็บ Preview
-    await saveAndOpenPreview({ pageTitle, pageUrl, metrics, truncatedReason, frames });
+    await saveAndOpenPreview({ pageTitle, pageUrl, metrics: firstFrameMetrics, truncatedReason, frames });
     return { ok: true };
   } catch (err) {
     currentSession.finishing = true;
@@ -941,7 +1052,7 @@ async function runCaptureSession(tab, options, onStarted, meta) {
         await saveAndOpenPreview({
           pageTitle,
           pageUrl,
-          metrics,
+          metrics: firstFrameMetrics,
           truncatedReason: `${message} — บันทึกเท่าที่แคปได้ (${frames.length} เฟรม)`,
           frames
         });
@@ -1010,10 +1121,12 @@ chrome.runtime.onConnect?.addListener((port) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GET_STATUS') {
     // popup เปิด = ผู้ใช้คลิกไอคอน: ส่ง error ที่ค้างไปแสดงใน popup แล้วถือว่าเห็นแล้ว (ล้าง badge)
+    // (หลังแสดง error แล้วยังอาจต้องรอคืนสภาพหน้าอีกหลายวินาที ช่วงนั้นไม่นับว่ากำลังแคป)
     (async () => {
-      const pending = currentSession.isCapturing ? null : await loadPendingError();
+      const isCapturing = currentSession.isCapturing && !currentSession.errorShown;
+      const pending = isCapturing ? null : await loadPendingError();
       sendResponse({
-        isCapturing: currentSession.isCapturing,
+        isCapturing,
         progress: currentSession.progress,
         frameCount: currentSession.frameCount,
         lastError: pending ? pending.message : null
@@ -1037,7 +1150,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'USER_STOP_CAPTURE') {
-    if (currentSession.isCapturing) {
+    if (captureInProgress()) {
       currentSession.stopRequested = true;
       updateBadge('...', '#F59E0B');
     }
@@ -1051,9 +1164,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  */
 async function handleStartShortcut() {
   if (currentSession.isCapturing) {
-    currentSession.stopRequested = true;
-    await updateBadge('...', '#F59E0B');
-    return;
+    if (captureInProgress()) {
+      currentSession.stopRequested = true;
+      await updateBadge('...', '#F59E0B');
+    }
+    return; // กำลังบันทึกภาพหรือคืนสภาพหน้า: ไม่มีอะไรให้หยุด และต้องไม่ทับ badge "!"
   }
   // กดซ้ำระหว่างกำลังเริ่ม (ยังไม่ isCapturing) → เมิน ไม่เริ่มแคปตัวที่สอง
   if (startInFlight) return;
@@ -1088,3 +1203,5 @@ chrome.commands.onCommand.addListener((command) => {
 
 // ต้องอยู่ท้ายไฟล์: ใช้ค่าคงที่และฟังก์ชันที่ประกาศไว้ด้านบนทั้งหมด
 recovery = recoverInterruptedCapture();
+chrome.storage.local.remove(LEGACY_CAPTURE_KEY).catch(() => {});
+pruneCaptures();

@@ -62,9 +62,9 @@ test('discards a frame when the user switches tabs during capture and re-capture
 
   assert.equal(result.ok, true);
   assert.equal(flow.calls.captures, 2);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
+  assert.equal(flow.calls.saved[0].frames.length, 1);
   // เฟรมที่เก็บต้องเป็นภาพจากการแคปครั้งที่ 2 ไม่ใช่ครั้งที่ 1
-  assert.match(flow.calls.stored[0].latestCaptureData.frames[0].dataUrl, /F2$/);
+  assert.match(flow.calls.saved[0].frames[0].dataUrl, /F2$/);
 });
 
 test('treats a minimized window as not visible', async () => {
@@ -176,7 +176,7 @@ test('B2: captureVisibleTab failing because the user just switched to a new tab 
 
   assert.equal(result.ok, true);
   assert.ok(flow.log.badgeText.includes('⏸'));
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames[0].dataUrl, 'data:image/png;base64,OK');
+  assert.equal(flow.calls.saved[0].frames[0].dataUrl, 'data:image/png;base64,OK');
 });
 
 test('B2: aborts exactly 60 seconds after the tab first became inactive, not earlier', async () => {
@@ -284,7 +284,7 @@ test('B2: SCROLL_TO that never answers (hidden tab) times out, waits for the tab
   const result = await pending;
   assert.equal(result.ok, true);
   assert.equal(scrollCalls, 2);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 2);
+  assert.equal(flow.calls.saved[0].frames.length, 2);
 });
 
 /* ---------- ข้อ 4: pushState ใน origin เดิมไม่หยุดแคป, ย้ายหน้าจริงเก็บเฟรมที่ได้ ---------- */
@@ -316,7 +316,7 @@ test('a same-origin URL change from history.pushState (path + query) does not st
   const result = await flow.run();
   assert.equal(result.ok, true);
   assert.equal(result.partial, undefined);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 3);
+  assert.equal(flow.calls.saved[0].frames.length, 3);
 });
 
 test('file:// pages still treat a different file path as a page change', async () => {
@@ -335,7 +335,7 @@ test('a real navigation (content script gone) after frame 1 keeps frame 1 and dr
   assert.equal(result.ok, true);
   assert.equal(result.partial, true);
   assert.match(result.error, PAGE_CHANGED);
-  const saved = flow.calls.stored[0].latestCaptureData;
+  const saved = flow.calls.saved[0];
   assert.equal(saved.frames.length, 1);
   assert.match(saved.frames[0].dataUrl, /F1$/);
   assert.match(saved.truncatedReason, /บันทึกเท่าที่แคปได้ \(1 เฟรม\)/);
@@ -356,7 +356,7 @@ test('a PING that fails for another reason (e.g. port closed) is not proof of na
   const result = await flow.run();
   assert.equal(result.ok, true);
   assert.equal(result.partial, undefined);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 3);
+  assert.equal(flow.calls.saved[0].frames.length, 3);
 });
 
 test('the 60-second pause timeout after frame 1 opens the preview with that frame', async () => {
@@ -365,7 +365,7 @@ test('the 60-second pause timeout after frame 1 opens the preview with that fram
   const result = await flow.run();
   assert.equal(result.partial, true);
   assert.match(result.error, /เกิน 60 วินาที/);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
+  assert.equal(flow.calls.saved[0].frames.length, 1);
   assert.equal(flow.calls.created.length, 1);
   // tooltip "หยุดชั่วคราว" ถูกคืนค่าเป็นชื่อปกติ
   assert.doesNotMatch(flow.log.titles.at(-1), /หยุดชั่วคราว/);
@@ -376,7 +376,21 @@ test('a PING reporting routeChanged (user navigated inside a SPA) stops the capt
   const result = await flow.run();
   assert.equal(result.partial, true);
   assert.match(result.error, PAGE_CHANGED);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
+  assert.equal(flow.calls.saved[0].frames.length, 1);
+});
+
+test('SCROLL_TO reporting routeChanged stops with a warning instead of ending as if the page were complete', async () => {
+  const flow = flowWith([{ active: true }], {
+    info: { stepHeight: 800, totalHeight: 2400, docToken: 'tok-1' },
+    script: {
+      SCROLL_TO: () => ({ ok: true, routeChanged: true }),
+      PING: () => ({ ok: true, token: 'tok-1' })
+    }
+  });
+  const result = await flow.run();
+  assert.equal(result.partial, true);
+  assert.match(result.error, PAGE_CHANGED);
+  assert.equal(flow.calls.saved[0].frames.length, 1);
 });
 
 test('a PING cut off because the page went into the back/forward cache is treated as a page change', async () => {
@@ -389,7 +403,7 @@ test('a PING cut off because the page went into the back/forward cache is treate
   const result = await flow.run();
   assert.equal(result.partial, true);
   assert.match(result.error, PAGE_CHANGED);
-  const saved = flow.calls.stored[0].latestCaptureData;
+  const saved = flow.calls.saved[0];
   assert.equal(saved.frames.length, 1);
   assert.match(saved.frames[0].dataUrl, /F1$/);
 });

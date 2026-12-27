@@ -40,11 +40,11 @@ test('capturing the browser PDF viewer warns that only the visible part was capt
   const result = await flow.run();
 
   assert.equal(result.ok, true);
-  assert.match(flow.calls.stored[0].latestCaptureData.truncatedReason, PDF_WARNING);
+  assert.match(flow.calls.saved[0].truncatedReason, PDF_WARNING);
 });
 
 test('normal pages get no PDF warning', async () => {
   const flow = loadCaptureFlow();
   await flow.run();
-  assert.equal(flow.calls.stored[0].latestCaptureData.truncatedReason, null);
+  assert.equal(flow.calls.saved[0].truncatedReason, null);
 });

@@ -14,9 +14,10 @@ test('N4: frames are saved and preview opens even if RESTORE_PAGE fails after th
   const result = await flow.run();
 
   assert.equal(result.ok, true);
-  assert.equal(flow.calls.stored.length, 1);
-  assert.equal(flow.calls.stored[0].latestCaptureData.frames.length, 1);
-  assert.deepEqual(flow.calls.created, ['chrome-extension://test/preview/preview.html']);
+  assert.equal(flow.calls.saved.length, 1);
+  assert.equal(flow.calls.saved[0].frames.length, 1);
+  assert.equal(flow.calls.created.length, 1);
+  assert.match(flow.calls.created[0], /^chrome-extension:\/\/test\/preview\/preview\.html\?capture=\w+$/);
   assert.equal(flow.call('currentSession.isCapturing'), false);
 });
 

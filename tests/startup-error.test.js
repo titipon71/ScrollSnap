@@ -4,6 +4,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const { memoryStorage } = require('./background-helpers');
+
 const projectRoot = path.resolve(__dirname, '..');
 const backgroundSource = fs.readFileSync(path.join(projectRoot, 'background.js'), 'utf8');
 const popupSource = fs.readFileSync(path.join(projectRoot, 'popup', 'popup.js'), 'utf8');
@@ -34,6 +36,7 @@ function runBackgroundWithActiveTab(activeTab) {
         calls.captureVisibleTab += 1;
       }
     },
+    storage: { local: memoryStorage() },
     scripting: {
       executeScript() {
         calls.executeScript += 1;

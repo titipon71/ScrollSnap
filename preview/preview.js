@@ -30,6 +30,8 @@ let isActualSize = false;
 let originalFullCanvas = null; // สำรองภาพเต็มก่อน Crop เพื่อให้กด Undo/Reset ได้ตลอดเวลา
 let totalFrameCount = 0;
 let resolutionReducedFrom = null;
+let isExportingPdf = false;
+let toastTimer = null;
 
 // สถานะของเครื่องมือ Crop (เก็บค่าในหน่วยพิกเซลจริงของ Canvas เพื่อให้แม่นยำแม้สลับซูมหรือย่อหน้าต่าง)
 let cropState = {
@@ -57,11 +59,19 @@ function loadImage(dataUrl) {
 }
 
 function showToast(text, duration = 2600) {
+  clearTimeout(toastTimer); // ตัวจับเวลาของข้อความก่อนหน้าต้องไม่มาซ่อนข้อความนี้ก่อนเวลา
   statusBanner.textContent = text;
   statusBanner.classList.remove('hidden');
-  setTimeout(() => {
+  toastTimer = setTimeout(() => {
     statusBanner.classList.add('hidden');
   }, duration);
+}
+
+/** ปุ่มดู/แก้/ส่งออกใช้ได้เมื่อมีภาพแล้วเท่านั้น (ก่อนหน้านั้น canvas ว่าง จะได้ไฟล์เปล่า) */
+function setToolsEnabled(enabled) {
+  for (const el of [zoomToggleBtn, cropToggleBtn, copyBtn, pdfModeSelect, downloadPdfBtn, downloadJpgBtn, downloadPngBtn]) {
+    el.disabled = !enabled;
+  }
 }
 
 function updateImageMetaText(suffix = '') {
@@ -199,7 +209,8 @@ async function stitchFrames(data) {
   const scaleY = toScale(firstImg.naturalHeight / (data.viewportHeight || firstImg.naturalHeight));
 
   const { segments, width: outputWidth, height: totalOutputHeight, gaps } = planSegments(frames, scaleX, scaleY);
-  if (gaps.length) {
+  const missingRows = gaps.reduce((sum, gap) => sum + gap.rows, 0);
+  if (missingRows) {
     console.warn('ScrollSnap: บางช่วงของหน้าไม่มีเฟรมใดแคปไว้', gaps);
   }
 
@@ -250,15 +261,19 @@ async function stitchFrames(data) {
     : null;
   updateImageMetaText();
 
+  // รวมทุกคำเตือนไว้ในข้อความเดียว มิฉะนั้นอันหลังจะทับอันแรกทันที
+  const warnings = [];
+  if (data.truncatedReason) warnings.push(data.truncatedReason);
+  if (missingRows > 2) {
+    warnings.push(`บางช่วงของหน้าไม่ถูกแคป (${missingRows.toLocaleString()} แถว) จะเห็นเป็นแถบขาวในภาพ`);
+  }
   if (resolutionReducedFrom) {
-    const originalDimensions = resolutionReducedFrom;
     const actualDimensions = `${canvas.width.toLocaleString()} × ${canvas.height.toLocaleString()}`;
-    showToast(`⚠️ ย่อภาพจาก ${originalDimensions} px เป็น ${actualDimensions} px เพื่อเก็บภาพครบทั้งหน้า`);
+    warnings.push(`ย่อภาพจาก ${resolutionReducedFrom} px เป็น ${actualDimensions} px ให้อยู่ในขนาดที่เบราว์เซอร์รองรับ`);
   }
-  if (data.truncatedReason) {
-    showToast(`⚠️ ${data.truncatedReason}`, 6000);
+  if (warnings.length) {
+    showToast(warnings.map((text) => `⚠️ ${text}`).join('\n'), 3500 + 2500 * warnings.length);
   }
-  chrome.storage.local.remove(['latestCaptureData']);
 }
 
 /* =========================================================
@@ -312,19 +327,23 @@ function enterCropMode() {
   cropToggleBtn.textContent = '✂️ กำลังเลือกพื้นที่...';
 
   // สร้างกรอบเริ่มต้นครอบบริเวณที่ผู้ใช้กำลังมองเห็นอยู่ในหน้าจอปัจจุบัน (Viewport)
-  const { rect, scaleY } = getCanvasScale();
+  const { rect, scaleX, scaleY } = getCanvasScale();
   const topbarHeight = 64;
   const visibleTopCss = Math.max(0, topbarHeight - rect.top);
   const visibleBottomCss = Math.min(rect.height, window.innerHeight - rect.top);
   const visibleHeightCss = Math.max(120, visibleBottomCss - visibleTopCss);
+  // ซูม 100%: ภาพอาจกว้างกว่ากรอบที่เห็น ให้กรอบเริ่มต้น (และปุ่มตัดภาพ) อยู่ในส่วนที่เห็น
+  const wrapperRect = canvasWrapper.getBoundingClientRect();
+  const visibleLeft = Math.max(0, wrapperRect.left - rect.left) * scaleX;
+  const visibleRight = Math.min(rect.width, wrapperRect.right - rect.left) * scaleX;
 
-  const marginX = Math.round(canvas.width * 0.06);
+  const marginX = Math.round((visibleRight - visibleLeft) * 0.06);
   const startY = Math.round(visibleTopCss * scaleY + visibleHeightCss * scaleY * 0.08);
   const startH = Math.round(visibleHeightCss * scaleY * 0.82);
 
-  cropState.x = marginX;
+  cropState.x = Math.round(visibleLeft) + marginX;
   cropState.y = Math.max(0, Math.min(canvas.height - 60, startY));
-  cropState.w = Math.max(60, canvas.width - marginX * 2);
+  cropState.w = Math.max(60, Math.round(visibleRight - visibleLeft) - marginX * 2);
   cropState.h = Math.max(60, Math.min(canvas.height - cropState.y, startH));
 
   renderCropBox();
@@ -340,8 +359,14 @@ function exitCropMode() {
   cropToggleBtn.textContent = '✂️ ตัดภาพ (Crop)';
 }
 
+/** การสร้าง PDF อ่านภาพจาก canvas ทีละหน้า ถ้าภาพเปลี่ยนกลางทางไฟล์จะเสีย */
+function isCanvasBusy() {
+  if (isExportingPdf) showToast('⏳ กำลังสร้าง PDF กรุณารอให้เสร็จก่อนแก้ไขภาพ');
+  return isExportingPdf;
+}
+
 function applyCrop() {
-  if (!cropState.active) return;
+  if (!cropState.active || isCanvasBusy()) return;
 
   const sx = Math.max(0, Math.round(cropState.x));
   const sy = Math.max(0, Math.round(cropState.y));
@@ -370,7 +395,7 @@ function applyCrop() {
 }
 
 function resetToOriginalImage() {
-  if (!originalFullCanvas) return;
+  if (!originalFullCanvas || isCanvasBusy()) return;
   exitCropMode();
   canvas.width = originalFullCanvas.width;
   canvas.height = originalFullCanvas.height;
@@ -452,8 +477,19 @@ function startAutoScrollLoop() {
       scrollDelta = -Math.ceil(ratio * maxSpeed);
     }
 
-    if (scrollDelta !== 0) {
+    // ซูม 100%: ภาพที่กว้างกว่าหน้าต่างเลื่อนแนวนอนอยู่ใน canvasWrapper
+    const view = canvasWrapper.getBoundingClientRect();
+    const x = cropState.lastClientX;
+    let sideDelta = 0;
+    if (x > view.right - edgeThreshold) {
+      sideDelta = Math.ceil(Math.min(1, (x - (view.right - edgeThreshold)) / edgeThreshold) * maxSpeed);
+    } else if (x < view.left + edgeThreshold) {
+      sideDelta = -Math.ceil(Math.min(1, (view.left + edgeThreshold - x) / edgeThreshold) * maxSpeed);
+    }
+
+    if (scrollDelta !== 0 || sideDelta !== 0) {
       window.scrollBy(0, scrollDelta);
+      canvasWrapper.scrollLeft += sideDelta;
       updateCropDragFromPointer(cropState.lastClientX, cropState.lastClientY);
     }
 
@@ -683,8 +719,9 @@ function buildPdfBlobFromSlices(pageSlices) {
 }
 
 async function exportToPdf(mode = 'single') {
-  if (!canvas.width || !canvas.height) return;
+  if (!canvas.width || !canvas.height || isExportingPdf) return;
 
+  isExportingPdf = true;
   downloadPdfBtn.disabled = true;
   const originalText = downloadPdfBtn.textContent;
   downloadPdfBtn.textContent = '⏳ กำลังสร้าง PDF...';
@@ -747,6 +784,7 @@ async function exportToPdf(mode = 'single') {
   } catch (err) {
     showToast('❌ เกิดข้อผิดพลาดในการสร้าง PDF: ' + err.message);
   } finally {
+    isExportingPdf = false;
     downloadPdfBtn.disabled = false;
     downloadPdfBtn.textContent = originalText;
   }
@@ -834,17 +872,23 @@ copyBtn.addEventListener('click', () => {
 });
 
 document.addEventListener('DOMContentLoaded', async () => {
-  const stored = await chrome.storage.local.get(['latestCaptureData']);
-  if (!stored || !stored.latestCaptureData) {
+  // แต่ละการแคปมี key ของตัวเอง (background.js: saveAndOpenPreview)
+  const captureKey = `capture:${new URLSearchParams(window.location.search).get('capture') || ''}`;
+  const stored = await chrome.storage.local.get(captureKey);
+  const data = stored && stored[captureKey];
+  if (!data) {
     pageTitleEl.textContent = 'ไม่พบภาพที่แคปไว้ล่าสุด';
     imageMetaEl.textContent = 'กรุณากดแคปหน้าจอใหม่จากไอคอน Extension';
     return;
   }
 
   try {
-    await stitchFrames(stored.latestCaptureData);
+    await stitchFrames(data);
+    setToolsEnabled(canvas.width > 0 && totalFrameCount > 0);
   } catch (err) {
     pageTitleEl.textContent = 'เกิดข้อผิดพลาดในการรวมภาพ';
     imageMetaEl.textContent = err.message;
+  } finally {
+    chrome.storage.local.remove(captureKey); // ไม่ทิ้งภาพหน้าจอไว้ในเครื่อง ไม่ว่าต่อภาพสำเร็จหรือไม่
   }
 });

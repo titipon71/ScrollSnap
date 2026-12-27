@@ -30,7 +30,7 @@ test('B6: closing the tab during SCROLL_TO shows the Thai "tab closed" message, 
   assert.equal(result.partial, true);
   assert.equal(result.error, 'แท็บที่กำลังแคปถูกปิด');
   assert.equal(flow.calls.created.length, 1);
-  const saved = flow.calls.stored[0].latestCaptureData;
+  const saved = flow.calls.saved[0];
   assert.equal(saved.frames.length, 1);
   assert.match(saved.truncatedReason, /^แท็บที่กำลังแคปถูกปิด — บันทึกเท่าที่แคปได้ \(1 เฟรม\)$/);
   assert.ok(!flow.log.titles.some((t) => t.includes('listener indicated')));
@@ -59,7 +59,7 @@ test('channel-closed error while the tab still exists maps to a Thai "page not r
   assert.equal(result.partial, true);
   assert.match(result.error, /ไม่ตอบสนอง/);
   assert.doesNotMatch(result.error, /listener/);
-  assert.match(flow.calls.stored[0].latestCaptureData.truncatedReason, /ไม่ตอบสนอง/);
+  assert.match(flow.calls.saved[0].truncatedReason, /ไม่ตอบสนอง/);
 });
 
 test('unknown English errors never reach the user', async () => {

@@ -75,6 +75,11 @@ for (const [name, scrollError, pingError] of [
     'page replaced without the back/forward cache',
     'A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received',
     'Could not establish connection. Receiving end does not exist.'
+  ],
+  [
+    'page already replaced when the scroll command is sent',
+    'Could not establish connection. Receiving end does not exist.',
+    'Could not establish connection. Receiving end does not exist.'
   ]
 ]) {
   test(`B5: ${name} during SCROLL_TO is reported as "page changed"`, async () => {

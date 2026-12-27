@@ -151,5 +151,25 @@ export default [
       await ctx.snap.waitBadge((x) => x.text === '', { timeout: 3000 });
       await assertRestored(page);
     }
+  },
+  {
+    id: 'C11',
+    title: 'คลิกไอคอนทันทีที่ขึ้น "!" ขณะหน้ายังค้าง: เห็นข้อความ และ badge ไม่ค้างที่ "..."',
+    async run(ctx) {
+      const page = await ctx.browser.open(ctx.server.url('/hang'));
+      const popup = await ctx.snap.openPopup(page);
+      await page.eval(() => window.hang(12000, 3));
+      await sleep(600);
+      popup.eval(() => document.getElementById('startBtn').click()).catch(() => {});
+      await sleep(500);
+      popup.eval(() => window.close()).catch(() => {});
+      await ctx.snap.waitBadge((x) => x.text === '!', { timeout: 60000 });
+      assert.equal(await ctx.snap.sw.eval('currentSession.isCapturing'), true, 'ต้องยังรอคืนสภาพหน้าอยู่');
+      const again = await ctx.snap.openPopup(page);
+      const shown = await until(async () => (await ctx.snap.popupState(again)).error, { what: 'ข้อความใน popup' });
+      assert.match(shown, /หน้าเว็บไม่ตอบสนอง/);
+      await until(async () => !(await ctx.snap.sw.eval('currentSession.isCapturing')), { timeout: 40000, what: 'ปิดงานเสร็จ' });
+      assert.equal((await ctx.snap.badge()).text, '');
+    }
   }
 ];

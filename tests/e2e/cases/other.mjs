@@ -156,6 +156,7 @@ const workerStopCase = (id, title, before) => ({
     assert.equal(await snap.previewCount(), 0);
 
     await browser.activate(page);
+    await sleep(700); // การกลับมาที่แท็บอาจล้าง "!" ให้แล้ว รอให้ล้างเสร็จก่อนตัดสินว่าต้องเปิด popup หรือไม่
     if ((await snap.badge()).text === '!') {
       const popup = await snap.openPopup(page);
       assert.match((await snap.popupState(popup)).error, /ส่วนขยายหยุดทำงาน/);
@@ -191,6 +192,32 @@ export default [
       assert.ok(errors.every((e) => /MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(e)), errors.join());
       assert.equal(pv.toast, '');
       assertSeamless(await readStrip(pv), 12000);
+    }
+  },
+  {
+    id: 'D2',
+    title: 'หน้า 50,000 element ที่มี sticky 3,000 ตัว เริ่มแคปได้เร็ว',
+    async run(ctx) {
+      const page = await ctx.browser.open(ctx.server.url('/many-sticky?n=3000'));
+      await ctx.snap.sw.eval(() => {
+        const send = sendToTab;
+        globalThis.__times = {};
+        sendToTab = async (id, msg, ...rest) => {
+          const t = Date.now();
+          try {
+            return await send(id, msg, ...rest);
+          } finally {
+            __times[msg.type] = Math.max(__times[msg.type] || 0, Date.now() - t);
+          }
+        };
+      });
+      await ctx.snap.start(page);
+      await ctx.snap.waitFrames(4);
+      const times = await ctx.snap.sw.eval('__times');
+      ctx.note(`เตรียมหน้า ${times.PREPARE_PAGE} ms, เลื่อนช้าสุด ${times.SCROLL_TO} ms`);
+      assert.ok(times.PREPARE_PAGE < 5000 && times.SCROLL_TO < 5000, JSON.stringify(times)); // เดิมเกิน 10 วิ
+      await ctx.snap.sw.eval('currentSession.stopRequested = true');
+      await ctx.snap.preview();
     }
   },
   workerStopCase('F1a', 'service worker ถูกหยุดตอนกำลังเลื่อน', async () => {}),
