@@ -19,6 +19,11 @@ dist/
 # Local code review notes
 /CODE_REVIEW.md
 /CODE_REVIEW-grok-4.7.md
+/PREVIEW_UI_UX_PLAN.md
+
+# Locally installed UI/UX Pro Max skill
+/.github/skills/ui-ux-pro-max/
+/.agents/
 
 # E2E evidence (tests/e2e)
 /tests/e2e/results/
