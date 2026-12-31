@@ -1,4 +1,4 @@
-// หน้า Preview: ข้อความเตือน, ปุ่มที่ใช้ได้เมื่อมีภาพ, การลบข้อมูล และการแก้ภาพระหว่างสร้าง PDF
+// หน้า Preview: ข้อความเตือน, ปุ่มที่ใช้ได้เมื่อมีภาพ, การลบข้อมูล, การแก้ภาพระหว่างสร้าง PDF และการย้อนกลับ
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,8 +6,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { memoryStorage } = require('./background-helpers');
 
-const previewSource = fs.readFileSync(path.resolve(__dirname, '..', 'preview', 'preview.js'), 'utf8');
-const TOOLS = ['zoomToggleBtn', 'cropToggleBtn', 'copyBtn', 'pdfModeSelect', 'downloadPdfBtn', 'downloadJpgBtn', 'downloadPngBtn'];
+const [shapesSource, previewSource] = ['shapes.js', 'preview.js'].map((f) =>
+  fs.readFileSync(path.resolve(__dirname, '..', 'preview', f), 'utf8')
+);
+const TOOLS = ['zoomToggleBtn', 'drawToggleBtn', 'cropToggleBtn', 'copyBtn', 'pdfModeSelect', 'downloadPdfBtn', 'downloadJpgBtn', 'downloadPngBtn'];
 
 const frame = (scrollTop, { width = 1000, height = 800 } = {}) => ({
   dataUrl: `${width}x${height}`,
@@ -32,7 +34,10 @@ function loadPreview({ search = '?capture=one', stored = {} } = {}) {
     click() {}
     remove() {}
     getBoundingClientRect() { return { left: 0, top: 0, right: this.width || 0, width: this.width || 0, height: this.height || 0 }; }
-    getContext() { return { fillRect() {}, drawImage: (...args) => drawn.push(args) }; }
+    getContext() {
+      const known = { drawImage: (...args) => drawn.push(args) };
+      return new Proxy(known, { get: (ctx, name) => (name in ctx ? ctx[name] : () => {}) });
+    }
     toBlob(cb) { setImmediate(() => cb(new Blob([new Uint8Array([0xff])]))); }
   }
   const byId = (id) => {
@@ -63,7 +68,8 @@ function loadPreview({ search = '?capture=one', stored = {} } = {}) {
     URLSearchParams, Blob, TextEncoder, Uint8Array, File: class {}, Promise, Math, Date, Error, console: { warn() {} },
     URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }
   };
-  vm.runInNewContext(previewSource, context);
+  vm.runInNewContext(shapesSource, context);
+  vm.runInContext(previewSource, context);
   return {
     byId, local, timers, drawn,
     load: () => onLoad(),
@@ -145,4 +151,74 @@ test('the crop box starts inside the visible part of an image wider than the win
   p.call('enterCropMode()');
   const box = { x: p.call('cropState.x'), right: p.call('cropState.x + cropState.w') };
   assert.ok(box.x >= 0 && box.right <= 400, JSON.stringify(box));
+});
+
+const FRAME_SHAPE = "{ type: 'rect', x: 100, y: 200, w: 300, h: 50, color: '#e11d48', size: 'm', unit: 1 }";
+const state = (p) => ({
+  size: [p.byId('resultCanvas').width, p.byId('resultCanvas').height],
+  shapes: p.call('doc.shapes.length'),
+  resetHidden: p.byId('resetCropBtn').classList.contains('hidden')
+});
+
+test('drawing and cropping are undone and redone in the order they were made', async () => {
+  const p = loadPreview({ stored: { 'capture:one': capture([frame(0), frame(800)]) } });
+  await p.load();
+  const untouched = state(p);
+  p.call(`editDoc({ shapes: [${FRAME_SHAPE}] })`);
+  const drawn = state(p);
+  p.call('cropState = { ...cropState, active: true, x: 50, y: 150, w: 600, h: 400 }; applyCrop()');
+  const cropped = state(p);
+  assert.deepEqual(untouched, { size: [1000, 1600], shapes: 0, resetHidden: true });
+  assert.deepEqual(drawn, { size: [1000, 1600], shapes: 1, resetHidden: true });
+  assert.deepEqual(cropped, { size: [600, 400], shapes: 1, resetHidden: false });
+
+  p.call('undo()');
+  assert.deepEqual(state(p), drawn);
+  p.call('undo()');
+  assert.deepEqual(state(p), untouched);
+  p.call('undo()'); // ไม่มีอะไรให้ย้อนแล้ว
+  assert.deepEqual(state(p), untouched);
+  p.call('redo(); redo(); redo()');
+  assert.deepEqual(state(p), cropped);
+
+  p.call('undo(); editDoc({ shapes: [] }); redo()'); // แก้ใหม่หลังย้อน = ทำซ้ำของเก่าไม่ได้แล้ว
+  assert.deepEqual(state(p), untouched);
+});
+
+test('a second crop is measured from the first, and restoring the full image keeps the drawings', async () => {
+  const p = loadPreview({ stored: { 'capture:one': capture([frame(0), frame(800)]) } });
+  await p.load();
+  p.call(`editDoc({ shapes: [${FRAME_SHAPE}] })`);
+  for (const box of ['x: 100, y: 200, w: 500, h: 600', 'x: 10, y: 20, w: 200, h: 300']) {
+    p.call(`cropState = { ...cropState, active: true, ${box} }; applyCrop()`);
+  }
+  assert.deepEqual({ ...p.call('doc.view') }, { x: 110, y: 220, w: 200, h: 300 });
+  p.call('resetToOriginalImage()');
+  assert.deepEqual(state(p), { size: [1000, 1600], shapes: 1, resetHidden: true });
+  assert.match(p.toast(), /สิ่งที่วาดไว้ยังอยู่ครบ/);
+});
+
+test('adding a shape repaints only the area around it', async () => {
+  const p = loadPreview({ stored: { 'capture:one': capture([frame(0), frame(800)]) } });
+  await p.load();
+  p.drawn.length = 0;
+  p.call(`editDoc({ shapes: [${FRAME_SHAPE}] })`);
+  assert.equal(p.drawn.length, 1);
+  const [, x, y, w, h] = p.drawn[0];
+  assert.ok(x <= 100 && y <= 200 && x + w >= 400 && y + h >= 250, 'ต้องคลุมทั้งชิ้น');
+  assert.ok(w < 330 && h < 80, `วาดใหม่กว้างเกินจำเป็น: ${w} × ${h}`);
+});
+
+test('nothing can be drawn or undone while the PDF is being made', async () => {
+  const p = loadPreview({ stored: { 'capture:one': capture([frame(0), frame(800)]) } });
+  await p.load();
+  p.call(`editDoc({ shapes: [${FRAME_SHAPE}] })`);
+  const done = p.call('exportToPdf("a4")');
+  assert.equal(p.call('editDoc({ shapes: [] })'), false);
+  p.call('undo()');
+  assert.equal(p.call('doc.shapes.length'), 1);
+  assert.match(p.toast(), /กำลังสร้าง PDF/);
+  await done;
+  p.call('undo()');
+  assert.equal(p.call('doc.shapes.length'), 0);
 });

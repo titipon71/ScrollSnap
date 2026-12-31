@@ -2,6 +2,7 @@
  * ScrollSnap Preview, Canvas Stitcher, Interactive Cropper & Native PDF Generator
  * นำเฟรมภาพทั้งหมดมาต่อกันอย่างแม่นยำ พร้อมเครื่องมือ Crop 8 ทิศทาง (Auto-scroll + Undo)
  * และรองรับการส่งออก PNG, JPG, Clipboard และ PDF (ทั้งแบบหน้าเดียวยาว และแบ่งหน้า A4)
+ * เครื่องมือวาดบนภาพอยู่ใน draw.js และการลงสีของแต่ละชิ้นอยู่ใน shapes.js
  */
 
 const pageTitleEl = document.getElementById('pageTitle');
@@ -10,6 +11,7 @@ const canvas = document.getElementById('resultCanvas');
 const canvasWrapper = document.getElementById('canvasWrapper');
 const statusBanner = document.getElementById('statusBanner');
 const zoomToggleBtn = document.getElementById('zoomToggleBtn');
+const drawToggleBtn = document.getElementById('drawToggleBtn');
 const cropToggleBtn = document.getElementById('cropToggleBtn');
 const resetCropBtn = document.getElementById('resetCropBtn');
 const copyBtn = document.getElementById('copyBtn');
@@ -27,7 +29,8 @@ const cancelCropBtn = document.getElementById('cancelCropBtn');
 
 let captureMeta = null;
 let isActualSize = false;
-let originalFullCanvas = null; // สำรองภาพเต็มก่อน Crop เพื่อให้กด Undo/Reset ได้ตลอดเวลา
+let originalFullCanvas = null; // ภาพเต็มต้นฉบับ ไม่ถูกแก้เลย: การตัดและการวาดสร้างภาพใน canvas ใหม่จากใบนี้เสมอ
+let pageScale = 1; // จำนวนพิกเซลของภาพต่อ 1 css px ของหน้าเว็บ
 let totalFrameCount = 0;
 let resolutionReducedFrom = null;
 let isExportingPdf = false;
@@ -45,8 +48,7 @@ let cropState = {
   startCanvasY: 0,
   initialRect: null,
   lastClientX: 0,
-  lastClientY: 0,
-  autoScrollRaf: null
+  lastClientY: 0
 };
 
 function loadImage(dataUrl) {
@@ -69,7 +71,7 @@ function showToast(text, duration = 2600) {
 
 /** ปุ่มดู/แก้/ส่งออกใช้ได้เมื่อมีภาพแล้วเท่านั้น (ก่อนหน้านั้น canvas ว่าง จะได้ไฟล์เปล่า) */
 function setToolsEnabled(enabled) {
-  for (const el of [zoomToggleBtn, cropToggleBtn, copyBtn, pdfModeSelect, downloadPdfBtn, downloadJpgBtn, downloadPngBtn]) {
+  for (const el of [zoomToggleBtn, drawToggleBtn, cropToggleBtn, copyBtn, pdfModeSelect, downloadPdfBtn, downloadJpgBtn, downloadPngBtn]) {
     el.disabled = !enabled;
   }
 }
@@ -250,11 +252,13 @@ async function stitchFrames(data) {
     );
   }
 
-  // สำรองภาพต้นฉบับไว้ใน Offscreen Canvas สำหรับปุ่ม Reset / Undo
+  // สำรองภาพต้นฉบับไว้ใน Offscreen Canvas สำหรับการตัด การวาด และการย้อนกลับ
   originalFullCanvas = document.createElement('canvas');
   originalFullCanvas.width = canvas.width;
   originalFullCanvas.height = canvas.height;
   originalFullCanvas.getContext('2d').drawImage(canvas, 0, 0);
+  pageScale = scaleX * outputScale;
+  doc = { view: fullView(), shapes: [] };
 
   resolutionReducedFrom = outputScale < 1
     ? `${outputWidth.toLocaleString()} × ${totalOutputHeight.toLocaleString()}`
@@ -274,6 +278,84 @@ async function stitchFrames(data) {
   if (warnings.length) {
     showToast(warnings.map((text) => `⚠️ ${text}`).join('\n'), 3500 + 2500 * warnings.length);
   }
+}
+
+/* =========================================================
+   สิ่งที่แก้บนภาพ: ส่วนที่ตัดไว้และชิ้นงานที่วาด พร้อมย้อนกลับ/ทำซ้ำ
+   canvas คือผลลัพธ์จริงเสมอ ทุกการส่งออกอ่านจาก canvas นี้ จึงได้ภาพตรงกับที่เห็น
+   ========================================================= */
+
+// view = ส่วนของภาพเต็มที่แสดงอยู่, shapes = ชิ้นงานเรียงจากล่างขึ้นบน (ดู shapes.js) ทั้งคู่ไม่ถูกแก้ในที่
+let doc = { view: null, shapes: [] };
+let undoStack = [];
+let redoStack = [];
+let savedDoc = null; // สถานะล่าสุดที่บันทึกหรือคัดลอกออกไปแล้ว
+let onDocChange = () => {}; // draw.js ใช้อัปเดตกรอบเลือกและแถบเครื่องมือ
+
+function fullView() {
+  return { x: 0, y: 0, w: originalFullCanvas.width, h: originalFullCanvas.height };
+}
+
+/** วาดพื้นที่ rect ลง ctx (พิกัดภาพเต็ม): ภาพต้นฉบับ แล้วทับด้วยชิ้นงานที่พาดผ่าน */
+function paintArea(ctx, rect, shapes) {
+  ctx.drawImage(originalFullCanvas, rect.x, rect.y, rect.w, rect.h, rect.x, rect.y, rect.w, rect.h);
+  const inside = shapes.filter((s) => intersectBoxes(inkBox(s), rect));
+  if (!inside.length) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x, rect.y, rect.w, rect.h);
+  ctx.clip();
+  for (const s of inside) drawShape(ctx, s, originalFullCanvas);
+  ctx.restore();
+}
+
+function repaint(area) {
+  const rect = intersectBoxes(area, doc.view);
+  if (!rect) return;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, -doc.view.x, -doc.view.y);
+  paintArea(ctx, rect, doc.shapes);
+}
+
+/** แสดงสถานะ next โดยวาดใหม่เฉพาะส่วนที่ต่างจากเดิม (วาดภาพยาวใหม่ทั้งใบช้า) */
+function showDoc(next) {
+  const previous = doc;
+  doc = next;
+  if (next.view !== previous.view) {
+    canvas.width = next.view.w;
+    canvas.height = next.view.h;
+    repaint(next.view);
+    const isCropped = next.view.w < originalFullCanvas.width || next.view.h < originalFullCanvas.height;
+    if (isCropped) resetCropBtn.classList.remove('hidden');
+    else resetCropBtn.classList.add('hidden');
+    updateImageMetaText(isCropped ? 'ตัดภาพแล้ว' : '');
+  } else {
+    const removed = previous.shapes.filter((s) => !next.shapes.includes(s));
+    const added = next.shapes.filter((s) => !previous.shapes.includes(s));
+    for (const s of [...removed, ...added]) repaint(inkBox(s));
+  }
+  onDocChange();
+}
+
+/** แก้เอกสาร (change = view และ/หรือ shapes ชุดใหม่) คืน false ถ้ายังแก้ไม่ได้ */
+function editDoc(change) {
+  if (isCanvasBusy()) return false;
+  undoStack.push(doc);
+  redoStack = [];
+  showDoc({ ...doc, ...change });
+  return true;
+}
+
+function undo() {
+  if (!undoStack.length || isCanvasBusy()) return;
+  redoStack.push(doc);
+  showDoc(undoStack.pop());
+}
+
+function redo() {
+  if (!redoStack.length || isCanvasBusy()) return;
+  undoStack.push(doc);
+  showDoc(redoStack.pop());
 }
 
 /* =========================================================
@@ -378,18 +460,8 @@ function applyCrop() {
     return;
   }
 
-  const temp = document.createElement('canvas');
-  temp.width = sw;
-  temp.height = sh;
-  temp.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
-
-  canvas.width = sw;
-  canvas.height = sh;
-  canvas.getContext('2d').drawImage(temp, 0, 0);
-
+  editDoc({ view: { x: doc.view.x + sx, y: doc.view.y + sy, w: sw, h: sh } });
   exitCropMode();
-  resetCropBtn.classList.remove('hidden');
-  updateImageMetaText('ตัดภาพแล้ว');
   window.scrollTo({ top: 0, behavior: 'smooth' });
   showToast(`✂️ ตัดภาพขนาด ${sw.toLocaleString()} × ${sh.toLocaleString()} px เรียบร้อยแล้ว`);
 }
@@ -397,12 +469,12 @@ function applyCrop() {
 function resetToOriginalImage() {
   if (!originalFullCanvas || isCanvasBusy()) return;
   exitCropMode();
-  canvas.width = originalFullCanvas.width;
-  canvas.height = originalFullCanvas.height;
-  canvas.getContext('2d').drawImage(originalFullCanvas, 0, 0);
-  resetCropBtn.classList.add('hidden');
-  updateImageMetaText();
-  showToast('↩️ คืนค่าภาพเต็มต้นฉบับเรียบร้อยแล้ว');
+  editDoc({ view: fullView() });
+  showToast(
+    doc.shapes.length
+      ? '↩️ คืนภาพเต็มก่อนตัดแล้ว (สิ่งที่วาดไว้ยังอยู่ครบ)'
+      : '↩️ คืนค่าภาพเต็มต้นฉบับเรียบร้อยแล้ว'
+  );
 }
 
 function updateCropDragFromPointer(clientX, clientY) {
@@ -454,18 +526,21 @@ function updateCropDragFromPointer(clientX, clientY) {
   renderCropBox();
 }
 
-function startAutoScrollLoop() {
-  if (cropState.autoScrollRaf) return;
+let autoScrollRaf = null;
+
+/**
+ * เลื่อนหน้าให้เองขณะลากชิดขอบจอ จนกว่าจะเรียก stopAutoScrollLoop
+ * pointer: object ที่มี lastClientX/lastClientY ล่าสุดของเมาส์, onScroll: เรียกหลังเลื่อนแต่ละครั้ง
+ * from: จุดเริ่มลาก ถ้าระบุจะเลื่อนเฉพาะทิศที่ลากออกไปจริง (เริ่มวาดใกล้ขอบจอแล้วหน้าต้องไม่เลื่อนหนี)
+ */
+function startAutoScrollLoop(pointer, onScroll, from = null) {
+  if (autoScrollRaf) return;
+  const isHeading = (delta, moved) => !from || Math.sign(delta) * moved > 10;
 
   function step() {
-    if (!cropState.dragMode) {
-      cropState.autoScrollRaf = null;
-      return;
-    }
-
     const edgeThreshold = 65;
     const maxSpeed = 22;
-    const y = cropState.lastClientY;
+    const y = pointer.lastClientY;
     const vh = window.innerHeight;
     let scrollDelta = 0;
 
@@ -479,7 +554,7 @@ function startAutoScrollLoop() {
 
     // ซูม 100%: ภาพที่กว้างกว่าหน้าต่างเลื่อนแนวนอนอยู่ใน canvasWrapper
     const view = canvasWrapper.getBoundingClientRect();
-    const x = cropState.lastClientX;
+    const x = pointer.lastClientX;
     let sideDelta = 0;
     if (x > view.right - edgeThreshold) {
       sideDelta = Math.ceil(Math.min(1, (x - (view.right - edgeThreshold)) / edgeThreshold) * maxSpeed);
@@ -487,22 +562,25 @@ function startAutoScrollLoop() {
       sideDelta = -Math.ceil(Math.min(1, (view.left + edgeThreshold - x) / edgeThreshold) * maxSpeed);
     }
 
+    if (!isHeading(scrollDelta, y - from?.y)) scrollDelta = 0;
+    if (!isHeading(sideDelta, x - from?.x)) sideDelta = 0;
+
     if (scrollDelta !== 0 || sideDelta !== 0) {
       window.scrollBy(0, scrollDelta);
       canvasWrapper.scrollLeft += sideDelta;
-      updateCropDragFromPointer(cropState.lastClientX, cropState.lastClientY);
+      onScroll();
     }
 
-    cropState.autoScrollRaf = requestAnimationFrame(step);
+    autoScrollRaf = requestAnimationFrame(step);
   }
 
-  cropState.autoScrollRaf = requestAnimationFrame(step);
+  autoScrollRaf = requestAnimationFrame(step);
 }
 
 function stopAutoScrollLoop() {
-  if (cropState.autoScrollRaf) {
-    cancelAnimationFrame(cropState.autoScrollRaf);
-    cropState.autoScrollRaf = null;
+  if (autoScrollRaf) {
+    cancelAnimationFrame(autoScrollRaf);
+    autoScrollRaf = null;
   }
 }
 
@@ -537,7 +615,7 @@ cropOverlay.addEventListener('mousedown', (e) => {
     renderCropBox();
   }
 
-  startAutoScrollLoop();
+  startAutoScrollLoop(cropState, () => updateCropDragFromPointer(cropState.lastClientX, cropState.lastClientY));
 });
 
 window.addEventListener('mousemove', (e) => {
@@ -774,6 +852,7 @@ async function exportToPdf(mode = 'single') {
 
     const pdfBlob = buildPdfBlobFromSlices(pageSlices);
     triggerBlobDownload(pdfBlob, buildFileName('pdf'));
+    savedDoc = doc;
 
     const modeLabel = mode === 'a4'
       ? `แบ่งหน้า A4 (${pageSlices.length} หน้า)`
@@ -833,28 +912,33 @@ const BLOB_FAILED_MESSAGE =
   '❌ ไม่สามารถสร้างไฟล์ภาพได้ (ภาพอาจใหญ่เกินไปหรือหน่วยความจำไม่พอ) ลองตัดภาพ (Crop) ให้เล็กลงแล้วลองใหม่';
 
 downloadPngBtn.addEventListener('click', () => {
+  const exported = doc;
   canvas.toBlob((blob) => {
     if (!blob) {
       showToast(BLOB_FAILED_MESSAGE, 6000);
       return;
     }
     triggerBlobDownload(blob, buildFileName('png'));
+    savedDoc = exported;
     showToast('✅ บันทึกไฟล์ PNG เรียบร้อยแล้ว');
   }, 'image/png');
 });
 
 downloadJpgBtn.addEventListener('click', () => {
+  const exported = doc;
   canvas.toBlob((blob) => {
     if (!blob) {
       showToast(BLOB_FAILED_MESSAGE, 6000);
       return;
     }
     triggerBlobDownload(blob, buildFileName('jpg'));
+    savedDoc = exported;
     showToast('✅ บันทึกไฟล์ JPG เรียบร้อยแล้ว');
   }, 'image/jpeg', 0.92);
 });
 
 copyBtn.addEventListener('click', () => {
+  const exported = doc;
   canvas.toBlob(async (blob) => {
     if (!blob) {
       showToast(BLOB_FAILED_MESSAGE, 6000);
@@ -864,6 +948,7 @@ copyBtn.addEventListener('click', () => {
       await navigator.clipboard.write([
         new ClipboardItem({ 'image/png': blob })
       ]);
+      savedDoc = exported;
       showToast('📋 คัดลอกภาพไปยัง Clipboard เรียบร้อยแล้ว!');
     } catch (err) {
       showToast('❌ ไม่สามารถคัดลอกลง Clipboard ได้: ' + err.message);

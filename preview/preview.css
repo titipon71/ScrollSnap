@@ -64,7 +64,6 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
   flex-wrap: wrap;
 }
 
@@ -324,6 +323,185 @@ button:disabled,
 
 .crop-action-cancel:hover {
   background: #475569;
+}
+
+/* ========================
+   เครื่องมือวาดบนภาพ
+   ======================== */
+.draw-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  touch-action: pinch-zoom; /* นิ้วเดียว = วาด, สองนิ้ว = เลื่อนหน้า */
+}
+
+.draft-canvas {
+  position: absolute;
+  pointer-events: none;
+}
+
+.selection-box {
+  position: absolute;
+  outline: 1.5px dashed #2563eb;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  container-type: size;
+}
+
+.selection-box .crop-handle {
+  pointer-events: auto;
+}
+
+.selection-box.no-resize .crop-handle {
+  display: none;
+}
+
+/* ชิ้นเล็ก: เหลือแต่จุดจับที่มุม ไม่ให้จุดจับทับกันจนกดไม่ได้ */
+@container (max-width: 40px) {
+  .handle-n,
+  .handle-s {
+    display: none;
+  }
+}
+
+@container (max-height: 40px) {
+  .handle-e,
+  .handle-w {
+    display: none;
+  }
+}
+
+.arrow-end {
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  cursor: move;
+}
+
+.draw-editor {
+  position: absolute;
+  transform-origin: 0 0;
+  z-index: 7;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: dashed #2563eb;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.draw-toolbar {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px 10px;
+  width: max-content;
+  max-width: 96vw;
+  padding: 7px 10px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid #334155;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.draw-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.draw-group + .draw-group {
+  border-left: 1px solid #334155;
+  padding-left: 10px;
+}
+
+.draw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  height: 34px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.draw-btn:hover:not(:disabled) {
+  background: #1e293b;
+}
+
+.draw-btn[aria-pressed='true'] {
+  background: #4f46e5;
+  border-color: #818cf8;
+  color: #ffffff;
+}
+
+.draw-color,
+.draw-size {
+  min-width: 28px;
+  padding: 0;
+}
+
+.draw-color i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #94a3b8;
+}
+
+.draw-size i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.draw-size[data-size='m'] i {
+  width: 11px;
+  height: 11px;
+}
+
+.draw-size[data-size='l'] i {
+  width: 16px;
+  height: 16px;
+}
+
+/* หน้าต่างแคบ (เช่น ครึ่งจอ): บีบให้แต่ละแถบอยู่ในแถวเดียว จะได้ไม่บังภาพ */
+@media (max-width: 1100px) {
+  .topbar {
+    padding: 12px 16px;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .topbar-actions button {
+    padding: 8px 10px;
+  }
+
+  .pdf-select {
+    width: 112px;
+  }
+
+  .draw-btn span {
+    display: none;
+  }
 }
 
 .hidden {

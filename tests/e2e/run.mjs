@@ -12,6 +12,7 @@ import guardCases from './cases/guard.mjs';
 import errorCases from './cases/errors.mjs';
 import otherCases from './cases/other.mjs';
 import previewCases from './cases/preview.mjs';
+import drawCases from './cases/draw.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(here, '../..');
@@ -24,7 +25,7 @@ const jobs = Number(arg('jobs', '2'));
 // "A" = ทั้งกลุ่ม, "B2" = B2a B2b ... (แต่ไม่รวม B20)
 const matches = (id, o) => id.startsWith(o) && !(/\d$/.test(o) && /\d/.test(id[o.length] || ''));
 
-const cases = [...captureCases, ...guardCases, ...errorCases, ...otherCases, ...previewCases].filter(
+const cases = [...captureCases, ...guardCases, ...errorCases, ...otherCases, ...previewCases, ...drawCases].filter(
   (c) => !only.length || only.some((o) => matches(c.id, o))
 );
 

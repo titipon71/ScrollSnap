@@ -68,7 +68,7 @@ export default [
       assert.ok((await crop()).right < pv.width / 2, 'กรอบเริ่มต้นต้องอยู่ในส่วนที่เห็น');
 
       // ลากขอบขวาไปชิดขอบหน้าต่างค้างไว้: ภาพเลื่อนตามจนเลือกถึงขอบขวาสุดได้
-      const handle = await centerOf(pv.page, '.handle-e');
+      const handle = await centerOf(pv.page, '#cropBox .handle-e');
       await mouse(pv.page, 'mousePressed', handle.x, handle.y);
       const edge = await pv.page.eval('canvasWrapper.getBoundingClientRect().right + 4');
       await mouse(pv.page, 'mouseMoved', edge, handle.y);

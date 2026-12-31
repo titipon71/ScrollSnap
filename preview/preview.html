@@ -22,6 +22,10 @@
         🔍 ซูม 100%
       </button>
 
+      <button id="drawToggleBtn" class="secondary-btn" disabled title="ใส่ลูกศร กรอบ ข้อความ ไฮไลต์ หรือเบลอข้อมูลส่วนตัว">
+        ✏️ วาดบนภาพ
+      </button>
+
       <button id="cropToggleBtn" class="secondary-btn" disabled title="ตัดขอบภาพเฉพาะส่วนที่ต้องการ">
         ✂️ ตัดภาพ (Crop)
       </button>
@@ -63,6 +67,23 @@
       <div class="canvas-stage">
         <canvas id="resultCanvas"></canvas>
 
+        <!-- ชั้นรับเมาส์ของเครื่องมือวาด (draw.js) ชิ้นงานที่วาดเสร็จแล้วอยู่ในภาพจริง ไม่ได้อยู่ในชั้นนี้ -->
+        <div id="drawLayer" class="draw-layer hidden">
+          <canvas id="draftCanvas" class="draft-canvas hidden"></canvas>
+          <div id="selectionBox" class="selection-box hidden">
+            <div class="crop-handle handle-nw" data-handle="nw"></div>
+            <div class="crop-handle handle-n" data-handle="n"></div>
+            <div class="crop-handle handle-ne" data-handle="ne"></div>
+            <div class="crop-handle handle-e" data-handle="e"></div>
+            <div class="crop-handle handle-se" data-handle="se"></div>
+            <div class="crop-handle handle-s" data-handle="s"></div>
+            <div class="crop-handle handle-sw" data-handle="sw"></div>
+            <div class="crop-handle handle-w" data-handle="w"></div>
+          </div>
+          <div class="crop-handle arrow-end hidden" data-handle="start"></div>
+          <div class="crop-handle arrow-end hidden" data-handle="end"></div>
+        </div>
+
         <!-- โอเวอร์เลย์สำหรับโหมด Crop ภาพ -->
         <div id="cropOverlay" class="crop-overlay hidden">
           <div id="cropBox" class="crop-box">
@@ -94,6 +115,52 @@
     </div>
   </main>
 
+  <!-- แถบเครื่องมือวาด ลอยล่างจอ ภาพจึงไม่ขยับตอนเปิด (draw.js) -->
+  <div id="drawToolbar" class="draw-toolbar hidden" role="toolbar" aria-label="เครื่องมือวาดบนภาพ">
+    <div class="draw-group">
+      <button type="button" class="draw-btn" data-tool="select" title="เลือก ย้าย หรือปรับขนาด (V)" aria-label="เลือก">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l14 8-6.5 1.8L9.5 19z"/></svg><span>เลือก</span>
+      </button>
+      <button type="button" class="draw-btn" data-tool="arrow" title="ลากวาดลูกศร หัวอยู่ที่จุดปล่อยเมาส์ (A)" aria-label="ลูกศร">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19L19 5M10 5h9v9"/></svg><span>ลูกศร</span>
+      </button>
+      <button type="button" class="draw-btn" data-tool="rect" title="ลากวาดกรอบสี่เหลี่ยม (R)" aria-label="กรอบ">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/></svg><span>กรอบ</span>
+      </button>
+      <button type="button" class="draw-btn" data-tool="text" title="คลิกตรงที่ต้องการแล้วพิมพ์ (T)" aria-label="ข้อความ">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7V4h14v3M12 4v16M9 20h6"/></svg><span>ข้อความ</span>
+      </button>
+      <button type="button" class="draw-btn" data-tool="highlight" title="ลากทับข้อความที่ต้องการเน้น (H)" aria-label="ไฮไลต์">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21h9M14.5 3.5l6 6L12 18H6v-6z"/></svg><span>ไฮไลต์</span>
+      </button>
+      <button type="button" class="draw-btn" data-tool="blur" title="ลากทับข้อมูลส่วนตัวที่ต้องการปิด (B)" aria-label="เบลอ">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="5" opacity="1" fill="currentColor" stroke="none"/><rect x="9.5" y="3" width="5" height="5" opacity="0.4" fill="currentColor" stroke="none"/><rect x="16" y="3" width="5" height="5" opacity="0.8" fill="currentColor" stroke="none"/><rect x="3" y="9.5" width="5" height="5" opacity="0.5" fill="currentColor" stroke="none"/><rect x="9.5" y="9.5" width="5" height="5" opacity="1" fill="currentColor" stroke="none"/><rect x="16" y="9.5" width="5" height="5" opacity="0.3" fill="currentColor" stroke="none"/><rect x="3" y="16" width="5" height="5" opacity="0.8" fill="currentColor" stroke="none"/><rect x="9.5" y="16" width="5" height="5" opacity="0.5" fill="currentColor" stroke="none"/><rect x="16" y="16" width="5" height="5" opacity="1" fill="currentColor" stroke="none"/></svg><span>เบลอ</span>
+      </button>
+    </div>
+    <div class="draw-group" role="group" aria-label="สี">
+      <button type="button" class="draw-btn draw-color" data-color="#e11d48" title="แดง" aria-label="แดง"><i style="background:#e11d48"></i></button>
+      <button type="button" class="draw-btn draw-color" data-color="#f97316" title="ส้ม" aria-label="ส้ม"><i style="background:#f97316"></i></button>
+      <button type="button" class="draw-btn draw-color" data-color="#facc15" title="เหลือง" aria-label="เหลือง"><i style="background:#facc15"></i></button>
+      <button type="button" class="draw-btn draw-color" data-color="#22c55e" title="เขียว" aria-label="เขียว"><i style="background:#22c55e"></i></button>
+      <button type="button" class="draw-btn draw-color" data-color="#2563eb" title="น้ำเงิน" aria-label="น้ำเงิน"><i style="background:#2563eb"></i></button>
+      <button type="button" class="draw-btn draw-color" data-color="#111827" title="ดำ" aria-label="ดำ"><i style="background:#111827"></i></button>
+      <button type="button" class="draw-btn draw-color" data-color="#ffffff" title="ขาว" aria-label="ขาว"><i style="background:#ffffff"></i></button>
+    </div>
+    <div class="draw-group" role="group" aria-label="ขนาด">
+      <button type="button" class="draw-btn draw-size" data-size="s" title="เล็ก" aria-label="เล็ก"><i></i></button>
+      <button type="button" class="draw-btn draw-size" data-size="m" title="กลาง" aria-label="กลาง"><i></i></button>
+      <button type="button" class="draw-btn draw-size" data-size="l" title="ใหญ่" aria-label="ใหญ่"><i></i></button>
+    </div>
+    <div class="draw-group">
+      <button type="button" id="undoBtn" class="draw-btn" title="ย้อนกลับ (Ctrl+Z)" aria-label="ย้อนกลับ"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+      <button type="button" id="redoBtn" class="draw-btn" title="ทำซ้ำ (Ctrl+Y)" aria-label="ทำซ้ำ"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+      <button type="button" id="deleteShapeBtn" class="draw-btn" title="ลบชิ้นที่เลือก (Delete)" aria-label="ลบชิ้นที่เลือก"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+    </div>
+    <button type="button" id="drawDoneBtn" class="primary-btn" title="ปิดเครื่องมือวาด (Esc)">เสร็จ</button>
+  </div>
+
+  <script src="shapes.js"></script>
   <script src="preview.js"></script>
+  <script src="draw.js"></script>
 </body>
 </html>

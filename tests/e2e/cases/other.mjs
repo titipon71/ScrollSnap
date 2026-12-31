@@ -23,7 +23,7 @@ function withoutThrottle(src, workDir) {
 }
 
 /** กดปุ่มใน Preview แล้วรอไฟล์ลงดิสก์ */
-async function download(ctx, pv, buttonId) {
+export async function download(ctx, pv, buttonId) {
   const dir = ctx.browser.downloadDir;
   const before = new Set(fs.readdirSync(dir));
   const clickedAt = Date.now();
